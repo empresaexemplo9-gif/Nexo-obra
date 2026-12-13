@@ -4,6 +4,8 @@ import {
   formatMoney,
   formatQuantity,
   itemTotalCents,
+  parcelaVencimento,
+  parcelasEmCentavos,
   proposalTotals,
   validUntil,
   type ProposalContent,
@@ -46,6 +48,8 @@ function Section({ section }: { section: ProposalSection }) {
 export function ProposalDocument({ data, className }: { data: ProposalDocumentData; className?: string }) {
   const { content } = data;
   const totals = proposalTotals(content);
+  // Proposta sem cronograma (todas as antigas) não mostra este bloco.
+  const parcelas = parcelasEmCentavos(content.parcelas, totals.totalCents);
   return (
     <article className={cn("proposal-sheet mx-auto w-full max-w-[52rem] bg-white text-drap-950", className)}>
       <header className="border-b-2 border-drap-deep pb-6">
@@ -115,6 +119,30 @@ export function ProposalDocument({ data, className }: { data: ProposalDocumentDa
               ) : null}
               <div className="flex items-baseline justify-between gap-6 border-t-2 border-drap-deep pt-2"><dt className="font-medium">Total</dt><dd className="text-xl font-semibold tabular-nums">{formatMoney(totals.totalCents)}</dd></div>
             </dl>
+          </section>
+        ) : null}
+
+        {parcelas.length ? (
+          <section className="break-inside-avoid">
+            <h2 className="proposal-heading">Cronograma de pagamento</h2>
+            <table className="mt-4 w-full border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-drap-deep text-left text-xs uppercase tracking-[0.12em] text-drap-800">
+                  <th scope="col" className="py-2 pr-3 font-medium">Parcela</th>
+                  <th scope="col" className="py-2 px-3 font-medium">Vencimento</th>
+                  <th scope="col" className="py-2 pl-3 text-right font-medium">Valor</th>
+                </tr>
+              </thead>
+              <tbody>
+                {parcelas.map((parcela) => (
+                  <tr key={parcela.id} className="break-inside-avoid border-b border-drap-200 align-top">
+                    <td className="py-3 pr-3 leading-6">{parcela.descricao}</td>
+                    <td className="py-3 px-3 leading-6 text-drap-800">{parcelaVencimento(parcela)}</td>
+                    <td className="whitespace-nowrap py-3 pl-3 text-right font-medium tabular-nums">{formatMoney(parcela.valorCents)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </section>
         ) : null}
 
