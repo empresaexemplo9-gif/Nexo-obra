@@ -48,6 +48,7 @@ const organizations = await vite.ssrLoadModule("/app/api/superadmin/organization
 const invitations = await vite.ssrLoadModule("/app/api/superadmin/invitations/route.ts");
 const accept = await vite.ssrLoadModule("/app/api/invitations/[token]/accept/route.ts");
 const clients = await vite.ssrLoadModule("/app/api/clients/route.ts");
+const usage = await vite.ssrLoadModule("/app/api/usage/route.ts");
 
 const EMAIL = "dono@escritorio.test";
 const SENHA = "senha-do-convidado-2026";
@@ -119,7 +120,7 @@ test("aceitar o convite cria a senha, abre a sessão e o acesso já funciona", a
   assert.equal(fraca.status, 400);
   assert.equal((await fraca.json()).code, "weak_password");
 
-  const aceite = await aceitar(token, { acceptTerms: true, password: SENHA });
+  const aceite = await aceitar(token, { acceptTerms: true, password: SENHA, name: "  Marina Costa " });
   assert.equal(aceite.status, 200, await aceite.clone().text());
   const cookies = cookiesDe(aceite);
   assert.match(cookies, /__Host-nexo-session=/, "aceitar já entra: senão a pessoa criaria a senha e ficaria de fora");
@@ -130,6 +131,7 @@ test("aceitar o convite cria a senha, abre a sessão e o acesso já funciona", a
   assert.match(guardado.password_hash, /^pbkdf2-sha256:100000:/, "senha só existe como hash");
   assert.equal(guardado.active, 1);
   assert.equal(db.sqlite.prepare("SELECT role FROM members WHERE email = ?").get(EMAIL).role, "owner");
+  assert.equal(db.sqlite.prepare("SELECT name FROM members WHERE email = ?").get(EMAIL).name, "Marina Costa", "a equipe vê o nome, não o começo do e-mail");
 
   // A sessão emitida no aceite já vale nas rotas de negócio.
   const lista = await clients.GET(new Request("https://platform.test/api/clients", { headers: { cookie: cookies } }));
@@ -235,4 +237,97 @@ test("hash de senha: sal por senha, verificação exata e formato sem $", async 
   }
   // O formato antigo, com $ como separador, continua sendo lido.
   assert.equal(await auth.passwordMatches(SENHA, primeiro.replaceAll(":", "$")), true);
+});
+
+test("convite para e-mail que já tem conta não troca a senha de ninguém", async () => {
+  // Quem emite um convite tem o link. Antes, abrir o link deslogado e escolher uma senha
+  // sobrescrevia a senha de quem já usava a plataforma e abria a sessão como essa pessoa.
+  const primeiro = await convite();
+  assert.equal((await aceitar(primeiro.token, { acceptTerms: true, password: SENHA })).status, 200);
+  const hashOriginal = db.sqlite.prepare("SELECT password_hash FROM user_credentials WHERE email = ?").get(EMAIL).password_hash;
+
+  const outraEmpresa = await convite();
+  const tomada = await aceitar(outraEmpresa.token, { acceptTerms: true, password: "OutraSenhaForte#2026" });
+  assert.equal(tomada.status, 409);
+  assert.equal((await tomada.json()).code, "account_exists");
+  assert.doesNotMatch(cookiesDe(tomada), /__Host-nexo-session=/, "nenhuma sessão é aberta");
+  assert.equal(db.sqlite.prepare("SELECT password_hash FROM user_credentials WHERE email = ?").get(EMAIL).password_hash, hashOriginal);
+  assert.equal((await entrar({ email: EMAIL, password: SENHA })).status, 200, "a senha original continua valendo");
+
+  // Com a própria sessão, a pessoa aceita normalmente — e a senha enviada é ignorada.
+  const sessao = cookiesDe(await entrar({ email: EMAIL, password: SENHA }));
+  const aceite = await aceitar(outraEmpresa.token, { acceptTerms: true, password: "OutraSenhaForte#2026" }, { cookie: sessao });
+  assert.equal(aceite.status, 200, await aceite.clone().text());
+  assert.equal(db.sqlite.prepare("SELECT password_hash FROM user_credentials WHERE email = ?").get(EMAIL).password_hash, hashOriginal);
+});
+
+test("o mesmo convite aceito duas vezes cria um membro só", async () => {
+  const { token, organizationId } = await convite("dupla@teste.test");
+  const respostas = await Promise.all([
+    aceitar(token, { acceptTerms: true, password: SENHA }),
+    aceitar(token, { acceptTerms: true, password: SENHA }),
+  ]);
+  assert.deepEqual(respostas.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) n FROM members WHERE organization_id = ? AND email = ?").get(organizationId, "dupla@teste.test").n, 1);
+});
+
+test("um só login: as credenciais da plataforma levam ao painel do superadministrador", async () => {
+  const certo = await entrar({ email: "Plataforma@Nexo.test", password: "senha-da-plataforma-2026" });
+  assert.equal(certo.status, 200, await certo.clone().text());
+  const corpo = await certo.json();
+  assert.equal(corpo.scope, "superadmin");
+  assert.equal(corpo.redirectTo, "/superadmin");
+  assert.doesNotMatch(cookiesDe(certo), /__Host-nexo-session=/, "não abre sessão de empresa");
+  assert.match(cookiesDe(certo), /__Host-nexo-superadmin=/, "abre a sessão do painel");
+
+  const errado = await entrar({ email: "plataforma@nexo.test", password: "senha-errada-qualquer" });
+  assert.equal(errado.status, 401);
+  assert.equal((await errado.json()).code, "invalid_credentials", "mesma resposta de qualquer senha errada: não revela quem é o superadministrador");
+
+  // Conta de empresa segue pelo mesmo formulário.
+  const { token } = await convite();
+  assert.equal((await aceitar(token, { acceptTerms: true, password: SENHA })).status, 200);
+  const empresa = await entrar({ email: EMAIL, password: SENHA });
+  assert.equal(empresa.status, 200);
+  assert.equal((await empresa.json()).redirectTo, "/");
+});
+
+// Cookie de sessão assinado com o segredo de teste, com emissão e login escolhidos.
+async function cookieAssinado(campos) {
+  const payload = base64url(Buffer.from(JSON.stringify(campos)));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const assinatura = base64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload))));
+  return `__Host-nexo-session=${payload}.${assinatura}`;
+}
+const lerPayload = (cookie) => JSON.parse(Buffer.from(cookie.split("=")[1].split(".")[0], "base64url").toString());
+
+test("sessão em uso se renova sozinha, mantendo a hora do login e o limite de sete dias", async () => {
+  const { token, organizationId } = await convite();
+  assert.equal((await aceitar(token, { acceptTerms: true, password: SENHA })).status, 200);
+  const login = (await entrar({ email: EMAIL, password: SENHA })).headers.get("set-cookie").split(";")[0];
+  const pedido = (cookie) => new Request("https://platform.test/api/usage", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" });
+  const original = lerPayload(login);
+
+  assert.equal(await auth.renewedSessionCookie(pedido(login), original.iat + 10 * 60_000), null, "cookie recente não é reemitido");
+  const renovado = await auth.renewedSessionCookie(pedido(login), original.iat + 2 * 3_600_000);
+  assert.match(renovado, /HttpOnly; Secure; SameSite=Lax; Max-Age=43200/);
+  assert.equal(lerPayload(renovado.split(";")[0]).auth, original.auth, "renovar não conta como digitar a senha");
+
+  const { sub } = original;
+  const horas = (n) => Date.now() - n * 3_600_000;
+  // Os cookies abaixo simulam um login de horas atrás; a senha precisa ser ainda mais antiga.
+  db.sqlite.prepare("UPDATE user_credentials SET password_updated_at = ? WHERE user_id = ?").run(horas(24 * 8), sub);
+  const antigo = await cookieAssinado({ sub, email: EMAIL, name: "Dono", iat: horas(2), auth: horas(24 * 7 + 1), exp: Math.floor(Date.now() / 1000) + 3600 });
+  assert.equal(await auth.renewedSessionCookie(pedido(antigo)), null, "depois de sete dias só entrando de novo");
+
+  // O batimento de uso é quem renova: a resposta traz o cookie novo.
+  const emUso = await cookieAssinado({ sub, email: EMAIL, name: "Dono", iat: horas(2), auth: horas(3), exp: Math.floor(Date.now() / 1000) + 3600 });
+  const batimento = await usage.POST(pedido(`${emUso}; __Host-nexo-organization=${organizationId}`));
+  assert.equal(batimento.status, 200, await batimento.clone().text());
+  assert.match(batimento.headers.get("set-cookie") ?? "", /__Host-nexo-session=/);
+
+  // Senha trocada depois da emissão: a sessão foi revogada e não pode renascer renovada.
+  db.sqlite.prepare("UPDATE user_credentials SET password_updated_at = ? WHERE user_id = ?").run(Date.now(), sub);
+  assert.equal(await auth.renewedSessionCookie(pedido(emUso)), null);
+  assert.equal((await usage.POST(pedido(`${emUso}; __Host-nexo-organization=${organizationId}`))).status, 401);
 });

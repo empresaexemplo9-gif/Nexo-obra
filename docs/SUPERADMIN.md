@@ -1,6 +1,6 @@
 # Superadministrador da plataforma
 
-O superadministrador é o titular da H.OIKOS. Ele entra em `/superadmin` com credenciais
+O superadministrador é o titular do DRAP Backoffice. Ele entra em `/superadmin` com credenciais
 próprias — e-mail, senha com hash PBKDF2 e sessão assinada — separadas do login das
 empresas. A partir dessa sessão ele tem poder total sobre a plataforma.
 
@@ -10,6 +10,9 @@ empresas. A partir dessa sessão ele tem poder total sobre a plataforma.
 - Abrir qualquer empresa e operar todos os módulos com leitura e edição: visão geral,
   projetos, obras, orçamentos, cronograma, diário, portal do cliente, CRM, financeiro,
   equipe, tarefas e arquivos.
+- Escolher, item por item, o que aparece no menu lateral de cada empresa (nenhum item é
+  obrigatório). A empresa inteira, contratante incluído, só usa o que estiver ligado; o
+  superadmin continua vendo tudo ao abrir a empresa.
 - Bloquear, suspender e restaurar acessos, vincular assinatura e acompanhar indicadores.
 - Operar uma empresa mesmo com acesso bloqueado ou assinatura ainda não confirmada,
   que é justamente o cenário em que o suporte precisa entrar.
@@ -91,3 +94,11 @@ SUPERADMIN_SESSION_SECRET=segredo_longo_e_aleatorio
 
 Sem essas três variáveis, `/superadmin` responde `superadmin_not_configured` e nenhuma
 sessão administrativa é emitida.
+
+## Link de acesso temporário
+
+Com `LINK_ACESSO_CHAVE` nas variáveis do ambiente (uma chave aleatória de pelo menos 32 caracteres), quem abre `https://<domínio>/acesso/<chave>` recebe uma sessão de superadministrador por 8 horas, sem senha. Depois disso, basta abrir o link de novo. O endereço comum continua pedindo login, e uma chave errada responde 404.
+
+Gere a chave com `node -e "console.log(crypto.randomBytes(32).toString('base64url'))"`. A sessão é assinada com a própria chave: trocar a chave invalida o link antigo e todas as sessões abertas por ele. Remover a variável desliga o link.
+
+As escritas ficam na auditoria de cada empresa em nome do superadministrador (`SUPERADMIN_EMAIL`, ou `link-de-acesso@hoikos.app` quando não configurado), sem distinguir quem usou o link. Quem tem o link opera todas as empresas, inclusive ações financeiras reais na Drap.

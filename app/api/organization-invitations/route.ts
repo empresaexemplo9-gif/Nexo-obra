@@ -10,18 +10,20 @@ import {
   requireModulePermission,
   requireOrganizationContext,
   validationError,
+  requireFerramenta,
 } from "@/lib/server/backend";
 import { createInvitationToken, invitationTokenHash } from "@/lib/server/invitations";
 import {
-  normalizePermissions, parseStoredPermissions, permissionModuleLabels, permissionModules, permissionsBeyond,
+  normalizePermissions, parseStoredPermissions, permissionModuleLabels, permissionModules,
 } from "@/lib/permissions";
+import { excedeQuemConcede } from "@/lib/empresa-config";
 import { rejectCrossSiteMutation } from "@/lib/server/superadmin";
 
 export const dynamic = "force-dynamic";
 
 const invitationSchema = z.object({
   email: z.string().trim().email().max(160),
-  role: z.enum(["admin", "manager", "member", "partner", "service_provider", "finance", "accounting"]),
+  role: z.enum(["admin", "manager", "member", "partner", "service_provider", "finance", "hr", "accounting"]),
   permissions: z.record(z.string(), z.object({ view: z.boolean(), edit: z.boolean() })),
   expiresInDays: z.number().int().min(1).max(30).default(7),
 });
@@ -54,7 +56,9 @@ function response(row: InvitationRow) {
 export async function GET(request: Request) {
   return apiRoute(async () => {
     const context = await requireOrganizationContext(request);
+    requireFerramenta(context, "team");
     requireModulePermission(context, "team", "view");
+    if (!canManageOrganizationAccess(context)) throw new ApiError(403, "access_management_denied", "Somente administradores da empresa consultam os convites de acesso.");
     const result = await context.db.prepare(
       `SELECT id, email, role, permissions_json, expires_at, accepted_at, revoked_at, created_at
        FROM organization_invitations WHERE organization_id = ?1
@@ -68,6 +72,7 @@ export async function POST(request: Request) {
   return apiRoute(async () => {
     rejectCrossSiteMutation(request);
     const context = await requireOrganizationContext(request);
+    requireFerramenta(context, "team");
     requireModulePermission(context, "team", "edit");
     if (!canManageOrganizationAccess(context)) {
       throw new ApiError(403, "access_management_denied", "Somente o contratante ou um administrador autorizado pode criar acessos.");
@@ -81,7 +86,7 @@ export async function POST(request: Request) {
     }
     // O contratante e a plataforma já têm acesso total; qualquer outro só reparte o que tem.
     if (context.member.role !== "owner" && !isPlatformSuperAdmin(context)) {
-      const beyond = permissionsBeyond(permissions, context.member.permissions);
+      const beyond = excedeQuemConcede(permissions, context.member.permissions, context.organization.enabledModules);
       if (beyond.length) {
         throw new ApiError(403, "permission_beyond_grantor",
           `Você não pode liberar mais do que o seu próprio acesso: ${beyond.map((module) => permissionModuleLabels[module]).join(", ")}.`);

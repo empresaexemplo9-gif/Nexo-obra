@@ -62,16 +62,35 @@ export function displayValue(value: number | string | boolean | null): string {
   return value;
 }
 
+/**
+ * Ponto usado como separador de MILHAR, do jeito que o Excel em português decide:
+ * grupos de exatamente três dígitos, sem vírgula em lugar nenhum.
+ *
+ * `1.500` → 1500, `12.000` → 12000, `1.234.567` → 1234567.
+ * `1234.56` e `1.50` continuam decimais — dois dígitos não formam grupo de milhar, e
+ * `1234.56` é a forma que `/api/worksheets/data` produz (centavos ÷ 100, no máximo duas
+ * casas), então a regra nunca colide com o dado que o próprio produto insere.
+ */
+// Grupo inicial com zero ("0.125") não é milhar: nenhum número se escreve assim.
+const MILHAR = /^[+-]?[1-9]\d{0,2}(\.\d{3})+$/;
+
 // Um texto digitado vira número quando é inequivocamente numérico, aceitando os dois
 // separadores usados no Brasil: "1.234,56" e "1234.56".
+//
+// O ponto sozinho era sempre lido como decimal, então `1.500` valia 1,5 — erro de mil
+// vezes, em silêncio, num produto de orçamento. Pior: a exibição formata 1500 como
+// "1.500", ensinando um formato que a leitura recusava. Copiar um número da tela para
+// outra célula o dividia por mil.
 export function parseNumber(raw: string): number | null {
   const text = raw.trim();
   if (!text) return null;
   const cleaned = text.replace(/\s|R\$|%/g, "");
-  const candidate = /,\d{1,10}$/.test(cleaned)
+  const candidate = /,\d+(?:e[+-]?\d+)?$/i.test(cleaned)
     ? cleaned.replace(/\./g, "").replace(",", ".")
-    : cleaned.replace(/,/g, "");
-  if (!/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(candidate)) return null;
+    : MILHAR.test(cleaned)
+      ? cleaned.replace(/\./g, "")
+      : cleaned.replace(/,/g, "");
+  if (!/^[+-]?(\d+(\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(candidate)) return null;
   const value = Number(candidate);
   if (!Number.isFinite(value)) return null;
   return text.includes("%") ? value / 100 : value;
@@ -111,10 +130,10 @@ function tokenize(formula: string): Token[] {
     if (["<=", ">=", "<>"].includes(twoChar)) { tokens.push({ kind: "operator", value: twoChar }); index += 2; continue; }
     if ("+-*/^%=<>&".includes(character)) { tokens.push({ kind: "operator", value: character }); index += 1; continue; }
     const rest = formula.slice(index);
-    const range = /^([A-Za-z]{1,2}\d{1,4}):([A-Za-z]{1,2}\d{1,4})/.exec(rest);
-    if (range) { tokens.push({ kind: "range", from: range[1].toUpperCase(), to: range[2].toUpperCase() }); index += range[0].length; continue; }
-    const reference = /^[A-Za-z]{1,2}\d{1,4}(?![A-Za-z0-9_.])/.exec(rest);
-    if (reference) { tokens.push({ kind: "ref", value: reference[0].toUpperCase() }); index += reference[0].length; continue; }
+    const range = /^(\$?[A-Za-z]{1,2}\$?\d{1,4}):(\$?[A-Za-z]{1,2}\$?\d{1,4})/.exec(rest);
+    if (range) { tokens.push({ kind: "range", from: range[1].replaceAll("$", "").toUpperCase(), to: range[2].replaceAll("$", "").toUpperCase() }); index += range[0].length; continue; }
+    const reference = /^\$?[A-Za-z]{1,2}\$?\d{1,4}(?![A-Za-z0-9_.])/.exec(rest);
+    if (reference) { tokens.push({ kind: "ref", value: reference[0].replaceAll("$", "").toUpperCase() }); index += reference[0].length; continue; }
     // Em português a vírgula é o separador decimal e `;` separa argumentos. O ponto
     // também é aceito como decimal, então 1,5 e 1.5 valem o mesmo.
     const numeric = /^(\d+(?:[.,]\d+)?|[.,]\d+)/.exec(rest);
@@ -255,13 +274,14 @@ const ALIASES: Record<string, string> = {
   "MINÚSCULA": "MINUSCULA", AND: "E", OR: "OU", NOT: "NAO", "NÃO": "NAO", MEDIAN: "MEDIANA",
   MINIMO: "MIN", "MÍNIMO": "MIN", MAXIMO: "MAX", "MÁXIMO": "MAX", VLOOKUP: "PROCV",
   ABS: "ABS", INT: "INT", TRUNC: "TRUNCAR", LEN: "NUM.CARACT", "NÚM.CARACT": "NUM.CARACT",
+  IFERROR: "SEERRO",
 };
 
 export const SHEET_FUNCTIONS = [
   "SOMA", "MEDIA", "MIN", "MAX", "CONT.NUM", "CONT.VALORES", "SE", "SOMASE", "CONT.SE",
   "ARRED", "ABS", "INT", "TRUNCAR", "TETO", "PISO", "POTENCIA", "RAIZ", "MEDIANA",
   "HOJE", "AGORA", "CONCAT", "ESQUERDA", "DIREITA", "MAIUSCULA", "MINUSCULA",
-  "NUM.CARACT", "E", "OU", "NAO", "PROCV",
+  "NUM.CARACT", "E", "OU", "NAO", "PROCV", "SEERRO",
 ] as const;
 
 type Scalar = number | string | boolean | null;
@@ -334,9 +354,25 @@ export function evaluateSheet(cells: SheetCells, now = Date.now()): SheetResult 
   const results: SheetResult = {};
   const visiting = new Set<string>();
 
+  /**
+   * Valor de uma célula para quem a referencia. Célula com erro NÃO vale zero: o erro
+   * sobe.
+   *
+   * Antes, `A1` com `#DIV/0!` valia nulo, e nulo vale 0 numa conta. O efeito era o pior
+   * possível num produto de orçamento: uma parcela quebrada não aparecia em lugar nenhum
+   * e o total fechava como se estivesse certo. A leitura financeira lia o mesmo zero e
+   * mostrava margem melhor do que a real.
+   *
+   * Agora a regra é a do Excel: erro contamina quem depende dele, e quem quiser seguir
+   * mesmo assim diz isso explicitamente com `SEERRO`.
+   */
   function cellValue(key: string): Scalar {
     const normalized = key.toUpperCase();
-    if (results[normalized]) return results[normalized].error ? null : results[normalized].value;
+    if (results[normalized]) {
+      const pronto = results[normalized];
+      if (pronto.error) throw new FormulaError(pronto.error);
+      return pronto.value;
+    }
     if (visiting.has(normalized)) throw new FormulaError("#CIRCULAR!");
     const raw = cells[normalized];
     if (raw === undefined || raw === "") { results[normalized] = { value: null, error: null, display: "" }; return null; }
@@ -344,7 +380,8 @@ export function evaluateSheet(cells: SheetCells, now = Date.now()): SheetResult 
     try {
       const computed = computeRaw(raw);
       results[normalized] = computed;
-      return computed.error ? null : computed.value;
+      if (computed.error) throw new FormulaError(computed.error);
+      return computed.value;
     } finally {
       visiting.delete(normalized);
     }
@@ -353,6 +390,16 @@ export function evaluateSheet(cells: SheetCells, now = Date.now()): SheetResult 
   function values(node: Node): Scalar[] {
     if (node.type === "range") return expandRange(node.from, node.to).map((key) => cellValue(key));
     return [evaluate(node)];
+  }
+
+  function arredondarAoMultiplo(args: Node[], ajustar: (valor: number) => number): number {
+    const valor = toNumber(evaluate(args[0]));
+    const multiplo = args[1] === undefined ? 1 : toNumber(evaluate(args[1]));
+    if (multiplo === 0) return 0;
+    // Sinais opostos não têm resposta boa; o Excel recusa, e devolver um número
+    // plausível aqui seria pior do que o erro.
+    if (valor !== 0 && Math.sign(valor) !== Math.sign(multiplo)) throw new FormulaError("#NÚM!");
+    return exact(ajustar(exact(valor / multiplo)) * multiplo);
   }
 
   function callFunction(rawName: string, args: Node[]): Scalar {
@@ -403,8 +450,11 @@ export function evaluateSheet(cells: SheetCells, now = Date.now()): SheetResult 
       case "ABS": return Math.abs(toNumber(evaluate(args[0])));
       case "INT": return Math.floor(toNumber(evaluate(args[0])));
       case "TRUNCAR": return Math.trunc(toNumber(evaluate(args[0])));
-      case "TETO": return Math.ceil(toNumber(evaluate(args[0])));
-      case "PISO": return Math.floor(toNumber(evaluate(args[0])));
+      // O 2º argumento é o múltiplo, e era ignorado em silêncio: `=TETO(12,3;0,5)` dava
+      // 13 em vez de 12,5. É a conta de comprar material em múltiplo de embalagem — barra
+      // de 12 m, saco de cimento, caixa de piso — dando quantidade errada sem avisar.
+      case "TETO": return arredondarAoMultiplo(args, Math.ceil);
+      case "PISO": return arredondarAoMultiplo(args, Math.floor);
       case "POTENCIA": return toNumber(evaluate(args[0])) ** toNumber(evaluate(args[1]));
       case "RAIZ": { const value = toNumber(evaluate(args[0])); if (value < 0) throw new FormulaError("#NÚM!"); return Math.sqrt(value); }
       case "HOJE": return new Date(now).toLocaleDateString("pt-BR");
@@ -415,6 +465,20 @@ export function evaluateSheet(cells: SheetCells, now = Date.now()): SheetResult 
       case "MAIUSCULA": return toText(evaluate(args[0])).toLocaleUpperCase("pt-BR");
       case "MINUSCULA": return toText(evaluate(args[0])).toLocaleLowerCase("pt-BR");
       case "NUM.CARACT": return toText(evaluate(args[0])).length;
+      // A saída explícita da propagação acima. `PROCV` que não acha devolve `#N/D`, e
+      // quem monta orçamento quer ver 0 ali — mas dizendo que quer, não por acidente.
+      case "SEERRO": {
+        if (args.length < 1) throw new FormulaError("#FÓRMULA!");
+        try {
+          return evaluate(args[0]);
+        } catch (erro) {
+          // Só erro de fórmula tem alternativa. Falha de programação continua subindo.
+          if (!(erro instanceof FormulaError)) throw erro;
+          // `#CIRCULAR!` não se engole: a alternativa não desfaz o ciclo, só o esconde.
+          if (erro.code === "#CIRCULAR!") throw erro;
+          return args.length > 1 ? evaluate(args[1]) : "";
+        }
+      }
       default: throw new FormulaError("#NOME?");
     }
   }
@@ -459,6 +523,11 @@ export function evaluateSheet(cells: SheetCells, now = Date.now()): SheetResult 
 
   function computeRaw(raw: string): CellResult {
     if (!raw.startsWith("=")) {
+      if (raw.startsWith("'")) return { value: raw.slice(1), error: null, display: raw.slice(1) };
+      if (["VERDADEIRO", "FALSO", "TRUE", "FALSE"].includes(raw.trim().toUpperCase())) {
+        const value = ["VERDADEIRO", "TRUE"].includes(raw.trim().toUpperCase());
+        return { value, error: null, display: displayValue(value) };
+      }
       const parsed = parseNumber(raw);
       const value = parsed === null ? raw : parsed;
       return { value, error: null, display: displayValue(value) };
@@ -472,7 +541,11 @@ export function evaluateSheet(cells: SheetCells, now = Date.now()): SheetResult 
     }
   }
 
-  for (const key of Object.keys(cells)) cellValue(key);
+  for (const key of Object.keys(cells)) {
+    // `cellValue` agora lança quando a célula tem erro. O erro já foi gravado em
+    // `results` antes de subir; aqui só se impede que ele derrube a planilha inteira.
+    try { cellValue(key); } catch { /* o resultado da célula já está registrado */ }
+  }
   return results;
 }
 
@@ -500,7 +573,7 @@ export function sheetToCsv(cells: SheetCells, columns: number, rows: number) {
 type Axis = "row" | "column";
 
 // Reescreve os endereços de um texto de fórmula, sem tocar no que estiver entre aspas.
-function rewriteReferences(formula: string, rewrite: (address: CellAddress) => string | null) {
+function rewriteReferences(formula: string, rewrite: (address: CellAddress, locked: { column: boolean; row: boolean }) => string | null) {
   let result = "";
   let index = 0;
   while (index < formula.length) {
@@ -512,11 +585,12 @@ function rewriteReferences(formula: string, rewrite: (address: CellAddress) => s
       index = stop;
       continue;
     }
-    const match = /^([A-Za-z]{1,2})(\d{1,4})(?![A-Za-z0-9_.])/.exec(formula.slice(index));
+    const match = /^(\$?)([A-Za-z]{1,2})(\$?)(\d{1,4})(?![A-Za-z0-9_.])/.exec(formula.slice(index));
     if (match) {
-      const address = parseCellKey(match[0]);
-      const replaced = address ? rewrite(address) : null;
-      result += replaced ?? "#REF!";
+      const address = parseCellKey(`${match[2]}${match[4]}`);
+      const replaced = address ? rewrite(address, { column: !!match[1], row: !!match[3] }) : null;
+      const target = replaced ? parseCellKey(replaced) : null;
+      result += target ? `${match[1]}${columnName(target.column)}${match[3]}${target.row + 1}` : "#REF!";
       index += match[0].length;
       continue;
     }
@@ -556,6 +630,19 @@ export function deleteRow(cells: SheetCells, at: number) { return moveCells(cell
 export function insertColumn(cells: SheetCells, at: number) { return moveCells(cells, "column", at, 1); }
 export function deleteColumn(cells: SheetCells, at: number) { return moveCells(cells, "column", at, -1); }
 
+/**
+ * A fórmula como ficaria copiada para `linhas` abaixo e `colunas` à direita: referência
+ * relativa anda, a travada com $ fica. Referência que sairia da grade vira #REF!, como no
+ * Excel — somar a célula errada em silêncio seria pior.
+ */
+export function offsetFormula(raw: string, linhas: number, colunas: number): string {
+  if (!raw.startsWith("=") || (linhas === 0 && colunas === 0)) return raw;
+  return `=${rewriteReferences(raw.slice(1), (address, locked) => {
+    const moved = { column: address.column + (locked.column ? 0 : colunas), row: address.row + (locked.row ? 0 : linhas) };
+    return moved.row < 0 || moved.column < 0 || moved.row >= SHEET_MAX_ROWS || moved.column >= SHEET_MAX_COLUMNS ? null : cellKey(moved);
+  })}`;
+}
+
 // Copia a célula para baixo deslocando as referências relativas, como ao arrastar a alça.
 export function fillDown(cells: SheetCells, fromKey: string, untilRow: number): SheetCells {
   const origin = parseCellKey(fromKey);
@@ -563,60 +650,131 @@ export function fillDown(cells: SheetCells, fromKey: string, untilRow: number): 
   if (!origin || raw === undefined || untilRow <= origin.row) return cells;
   const next = { ...cells };
   for (let row = origin.row + 1; row <= untilRow; row += 1) {
-    const offset = row - origin.row;
-    next[cellKey({ column: origin.column, row })] = raw.startsWith("=")
-      ? `=${rewriteReferences(raw.slice(1), (address) => {
-        const moved = { column: address.column, row: address.row + offset };
-        return moved.row < 0 ? null : cellKey(moved);
-      })}`
-      : raw;
+    next[cellKey({ column: origin.column, row })] = offsetFormula(raw, row - origin.row, 0);
   }
   return next;
 }
 
-// Ordenar move linhas inteiras. Uma fórmula que aponta para outra linha passaria a
-// apontar para o lugar errado, então a ordenação é recusada quando existe fórmula na
-// faixa — recusar é melhor do que embaralhar o cálculo sem avisar.
+/** O mesmo, para a direita: a fórmula da primeira coluna segue linha afora. */
+export function fillRight(cells: SheetCells, fromKey: string, untilColumn: number): SheetCells {
+  const origin = parseCellKey(fromKey);
+  const raw = cells[fromKey.toUpperCase()];
+  if (!origin || raw === undefined || untilColumn <= origin.column) return cells;
+  const next = { ...cells };
+  for (let column = origin.column + 1; column <= untilColumn; column += 1) {
+    next[cellKey({ column, row: origin.row })] = offsetFormula(raw, 0, column - origin.column);
+  }
+  return next;
+}
+
+const REFERENCIA = /(\$?)([A-Za-z]{1,2})(\$?)(\d{1,4})(?![A-Za-z0-9_.(])/g;
+const INTERVALO = /\$?([A-Za-z]{1,2})\$?(\d{1,4})\s*:\s*\$?([A-Za-z]{1,2})\$?(\d{1,4})(?![A-Za-z0-9_.(])/g;
+
+/** Linhas referenciadas por uma fórmula, com os intervalos à parte. Texto entre aspas não conta. */
+function linhasReferenciadas(formula: string) {
+  const semTexto = formula.replace(/"[^"]*"|'[^']*'/g, "");
+  const intervalos: Array<{ de: number; ate: number }> = [];
+  const resto = semTexto.replace(INTERVALO, (_m, _c1, r1: string, _c2, r2: string) => {
+    const a = Number(r1) - 1, b = Number(r2) - 1;
+    intervalos.push({ de: Math.min(a, b), ate: Math.max(a, b) });
+    return " ";
+  });
+  const avulsas = [...resto.matchAll(REFERENCIA)].map((match) => Number(match[4]) - 1);
+  return { intervalos, avulsas };
+}
+
+function chaveDeOrdem(value: CellResult["value"] | undefined): number | string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number") return value;
+  if (typeof value === "boolean") return value ? "VERDADEIRO" : "FALSO";
+  return value;
+}
+
+/**
+ * Ordena o bloco de dados abaixo do cabeçalho pela coluna escolhida.
+ *
+ * O bloco termina na primeira linha fixa (a linha de total do modelo), que fica onde está.
+ * Fórmula que só usa a própria linha — `=D5*E5`, o caso de todo modelo — anda junto com a
+ * linha e é reescrita para o novo número. Recusa quando uma fórmula liga uma linha do bloco
+ * a outra (saldo acumulado, `=F4+F5`) ou quando alguém fora do bloco aponta para uma linha
+ * específica dele: nesses casos ordenar mudaria o cálculo sem aviso. Intervalo que cobre o
+ * bloco inteiro, como o total `=SOMA(F2:F61)`, continua certo depois de ordenar.
+ *
+ * Linhas sem nenhum valor digitado (só com as fórmulas do modelo) e valores vazios vão
+ * para o fim nas duas direções; números vêm antes de texto.
+ */
 export function sortRows(
   cells: SheetCells,
-  options: { columns: number; rows: number; headerRow: number; column: number; direction: "asc" | "desc" },
-): { cells: SheetCells; blocked: boolean } {
+  options: { columns: number; rows: number; headerRow: number; column: number; direction: "asc" | "desc"; fixedRows?: number[] },
+): { cells: SheetCells; blocked: boolean; destination: Record<number, number>; range: [number, number] } {
   const { columns, rows, headerRow, column, direction } = options;
-  const body: Array<{ values: Array<string | undefined>; sortKey: string | number }> = [];
+  const inicio = headerRow + 1;
+  const fim = Math.min(rows, ...(options.fixedRows ?? []).filter((row) => row > headerRow));
+  const dentro = (row: number) => row >= inicio && row < fim;
   const computed = evaluateSheet(cells);
+  const recusa = { cells, blocked: true, destination: {}, range: [inicio, fim] as [number, number] };
 
-  for (let row = headerRow + 1; row < rows; row += 1) {
-    const values: Array<string | undefined> = [];
-    let empty = true;
-    for (let index = 0; index < columns; index += 1) {
-      const raw = cells[cellKey({ column: index, row })];
-      if (raw !== undefined && raw !== "") empty = false;
-      if (raw?.startsWith("=")) return { cells, blocked: true };
-      values.push(raw);
+  for (const [key, raw] of Object.entries(cells)) {
+    if (!raw.startsWith("=")) continue;
+    const address = parseCellKey(key);
+    if (!address) continue;
+    const { intervalos, avulsas } = linhasReferenciadas(raw.slice(1));
+    if (dentro(address.row)) {
+      if (avulsas.some((row) => row !== address.row && dentro(row))) return recusa;
+      if (intervalos.some(({ de, ate }) => (de !== address.row || ate !== address.row) && ate >= inicio && de < fim)) return recusa;
+    } else {
+      if (avulsas.some(dentro)) return recusa;
+      if (intervalos.some(({ de, ate }) => ate >= inicio && de < fim && (de > inicio || ate < fim - 1))) return recusa;
     }
-    if (empty) continue;
-    const value = computed[cellKey({ column, row })]?.value;
-    body.push({ values, sortKey: typeof value === "number" ? value : String(value ?? "") });
   }
 
-  body.sort((left, right) => {
-    if (typeof left.sortKey === "number" && typeof right.sortKey === "number") return left.sortKey - right.sortKey;
-    return String(left.sortKey).localeCompare(String(right.sortKey), "pt-BR");
+  const linhas: Array<{ row: number; values: Array<string | undefined>; chave: number | string | null; semDado: boolean }> = [];
+  const vazias: number[] = [];
+  for (let row = inicio; row < fim; row += 1) {
+    const values: Array<string | undefined> = [];
+    let vazia = true, semDado = true;
+    for (let index = 0; index < columns; index += 1) {
+      const raw = cells[cellKey({ column: index, row })];
+      if (raw !== undefined && raw !== "") {
+        vazia = false;
+        if (!raw.startsWith("=")) semDado = false;
+      }
+      values.push(raw);
+    }
+    if (vazia) { vazias.push(row); continue; }
+    linhas.push({ row, values, chave: semDado ? null : chaveDeOrdem(computed[cellKey({ column, row })]?.value), semDado });
+  }
+
+  const sinal = direction === "desc" ? -1 : 1;
+  linhas.sort((left, right) => {
+    if (left.semDado !== right.semDado) return left.semDado ? 1 : -1;
+    if (left.chave === null || right.chave === null) return left.chave === right.chave ? 0 : left.chave === null ? 1 : -1;
+    if (typeof left.chave === "number" && typeof right.chave === "number") return sinal * (left.chave - right.chave);
+    if (typeof left.chave === "number") return -1;
+    if (typeof right.chave === "number") return 1;
+    return sinal * left.chave.localeCompare(right.chave, "pt-BR", { numeric: true, sensitivity: "base" });
   });
-  if (direction === "desc") body.reverse();
 
   const next: SheetCells = {};
   for (const [key, raw] of Object.entries(cells)) {
     const address = parseCellKey(key);
-    if (address && address.row > headerRow) continue;
+    if (address && dentro(address.row)) continue;
     next[key] = raw;
   }
-  body.forEach((entry, index) => {
+  // Para onde foi cada linha do bloco. As vazias vão depois das preenchidas, na ordem em
+  // que estavam, para a formatação delas (negrito, cor) não cair em cima de um dado.
+  const destination: Record<number, number> = {};
+  [...linhas.map((entry) => entry.row), ...vazias].forEach((row, index) => { destination[row] = inicio + index; });
+  linhas.forEach((entry, index) => {
+    const destino = inicio + index;
     entry.values.forEach((raw, columnIndex) => {
-      if (raw !== undefined && raw !== "") next[cellKey({ column: columnIndex, row: headerRow + 1 + index })] = raw;
+      if (raw === undefined || raw === "") return;
+      next[cellKey({ column: columnIndex, row: destino })] = raw.startsWith("=")
+        ? `=${rewriteReferences(raw.slice(1), (address) => cellKey(address.row === entry.row ? { ...address, row: destino } : address))}`
+        : raw;
     });
   });
-  return { cells: next, blocked: false };
+  return { cells: next, blocked: false, destination, range: [inicio, fim] };
 }
 
 // Reposiciona os parâmetros da análise financeira quando a grade muda de forma.

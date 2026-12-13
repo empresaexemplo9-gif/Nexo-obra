@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+import { LOST_STAGE, stageOrder } from "@/lib/crm";
+import { opportunityResponse, opportunitySelect, type OpportunityRow } from "@/lib/server/crm-records";
+
 import {
   ApiError,
   apiRoute,
@@ -21,57 +24,17 @@ const opportunitySchema = z.object({
   ownerMemberId: z.string().uuid().nullable().optional(),
   nextAction: z.string().trim().max(500).nullable().optional(),
   nextActionAt: z.string().datetime({ offset: true }).nullable().optional(),
+  source: z.string().trim().max(80).default(""),
+  lostReason: z.string().trim().max(800).nullable().optional(),
+}).superRefine((value, issue) => {
+  if (value.stage === LOST_STAGE && (value.lostReason ?? "").length < 3) {
+    issue.addIssue({ code: "custom", path: ["lostReason"], message: "Informe o motivo da perda." });
+  }
 });
 
-export type OpportunityRow = {
-  id: string;
-  client_id: string | null;
-  client_name: string | null;
-  title: string;
-  stage: string;
-  estimated_value_cents: number;
-  probability_percent: number;
-  owner_member_id: string | null;
-  owner_name: string | null;
-  next_action: string | null;
-  next_action_at: string | null;
-  won_project_id: string | null;
-  won_project_name: string | null;
-  lost_reason: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-export const opportunitySelect = `SELECT
-  o.id, o.client_id, c.name AS client_name, o.title, o.stage,
-  o.estimated_value_cents, o.probability_percent, o.owner_member_id,
-  m.name AS owner_name, o.next_action, o.next_action_at, o.won_project_id,
-  p.name AS won_project_name, o.lost_reason, o.created_at, o.updated_at
-  FROM crm_opportunities o
-  LEFT JOIN clients c ON c.id = o.client_id AND c.organization_id = o.organization_id
-  LEFT JOIN members m ON m.id = o.owner_member_id AND m.organization_id = o.organization_id
-  LEFT JOIN projects p ON p.id = o.won_project_id AND p.organization_id = o.organization_id`;
-
-export function opportunityResponse(row: OpportunityRow) {
-  return {
-    id: row.id,
-    clientId: row.client_id,
-    clientName: row.client_name,
-    title: row.title,
-    stage: row.stage,
-    estimatedValueCents: row.estimated_value_cents,
-    probabilityPercent: row.probability_percent,
-    ownerMemberId: row.owner_member_id,
-    ownerName: row.owner_name,
-    nextAction: row.next_action,
-    nextActionAt: row.next_action_at,
-    wonProjectId: row.won_project_id,
-    wonProjectName: row.won_project_name,
-    lostReason: row.lost_reason,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
+// A tela recebe no máximo este tanto de oportunidades; `total` e `truncated` dizem quando
+// há mais do que isso, para o corte nunca passar por lista completa.
+const LIST_LIMIT = 300;
 
 async function owned(db: D1Database, table: "clients" | "members", id: string, organizationId: string) {
   return db.prepare(`SELECT id FROM ${table} WHERE id = ?1 AND organization_id = ?2`)
@@ -88,6 +51,9 @@ export async function GET(request: Request) {
     const filters = ["o.organization_id = ?1"];
     const values: unknown[] = [context.organization.id];
     if (stage) { values.push(stage); filters.push(`o.stage = ?${values.length}`); }
+    const owner = url.searchParams.get("owner")?.trim();
+    if (owner === "none") filters.push("o.owner_member_id IS NULL");
+    else if (owner) { values.push(owner); filters.push(`o.owner_member_id = ?${values.length}`); }
     if (query) {
       values.push(`%${query}%`);
       filters.push(`(lower(o.title) LIKE ?${values.length} OR lower(COALESCE(c.name, '')) LIKE ?${values.length})`);
@@ -95,14 +61,22 @@ export async function GET(request: Request) {
     const result = await context.db.prepare(
       `${opportunitySelect} WHERE ${filters.join(" AND ")}
        ORDER BY CASE o.stage WHEN 'won' THEN 9 WHEN 'lost' THEN 10 ELSE 1 END,
-       COALESCE(o.next_action_at, '9999-12-31'), o.updated_at DESC LIMIT 300`,
+       COALESCE(o.next_action_at, '9999-12-31'), o.updated_at DESC LIMIT ${LIST_LIMIT}`,
     ).bind(...values).all<OpportunityRow>();
+    const counted = await context.db.prepare(
+      `SELECT COUNT(*) AS total FROM crm_opportunities o
+       LEFT JOIN clients c ON c.id = o.client_id AND c.organization_id = o.organization_id
+       WHERE ${filters.join(" AND ")}`,
+    ).bind(...values).first<{ total: number }>();
+    const total = Number(counted?.total ?? result.results.length);
     const stageRows = await context.db.prepare(
       "SELECT DISTINCT stage FROM crm_opportunities WHERE organization_id = ?1 ORDER BY stage",
     ).bind(context.organization.id).all<{ stage: string }>();
-    const defaults = ["new", "diagnosis", "proposal", "negotiation", "won", "lost"];
-    const stages = Array.from(new Set([...defaults, ...stageRows.results.map((row) => row.stage)]));
-    return Response.json({ opportunities: result.results.map(opportunityResponse), stages });
+    const stages = stageOrder(stageRows.results.map((row) => row.stage));
+    return Response.json({
+      opportunities: result.results.map(opportunityResponse), stages,
+      total, truncated: total > result.results.length, limit: LIST_LIMIT,
+    });
   });
 }
 
@@ -125,16 +99,18 @@ export async function POST(request: Request) {
         `INSERT INTO crm_opportunities (
           id, organization_id, client_id, title, stage, estimated_value_cents,
           probability_percent, owner_member_id, next_action, next_action_at,
-          won_project_id, lost_reason, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+          won_project_id, lost_reason, source, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
       ).bind(
         id, context.organization.id, data.clientId, data.title, data.stage,
         data.estimatedValueCents, data.probabilityPercent, data.ownerMemberId ?? null,
         data.nextAction ?? null, data.nextActionAt ?? null,
+        data.stage === LOST_STAGE ? data.lostReason ?? null : null, data.source,
       ),
       auditStatement(context, "crm.opportunity_created", "crm_opportunity", id, {
         clientId: data.clientId,
         stage: data.stage,
+        source: data.source,
       }),
     ]);
     const row = await context.db.prepare(`${opportunitySelect} WHERE o.id = ?1 AND o.organization_id = ?2`)

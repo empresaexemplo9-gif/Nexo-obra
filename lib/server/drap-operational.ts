@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { DrapApiError, requestDrapApi } from "@/lib/integrations/drap";
-import { apiRoute, jsonBody, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
+import { ApiError, apiRoute, auditStatement, jsonBody, type OrganizationContext, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
 import { requireActiveDrapConnection } from "@/lib/server/drap";
 
 const objectBodySchema = z.record(z.unknown()).refine((value) => Object.keys(value).length > 0, "Body vazio");
@@ -50,9 +50,20 @@ export function drapOperationalRoute(
 export async function callOperationalDrap(
   externalCompanyId: string,
   path: string,
-  init?: { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string },
+  init?: { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string; audit?: { context: OrganizationContext; recurso: string } },
 ) {
-  const result = await requestDrapApi(externalCompanyId, path, init);
+  const { audit, ...remoto } = init ?? {};
+  const result = await requestDrapApi(externalCompanyId, path, remoto);
+  // Escrita financeira aceita pela Drap deixa rastro aqui: quem, o quê e com qual chave.
+  // O corpo não entra — pode trazer documento e conta bancária. Falha ao gravar o rastro
+  // não desfaz nem esconde a escrita remota, que já aconteceu.
+  if (audit && remoto.method && remoto.method !== "GET") {
+    try {
+      await audit.context.db.batch([auditStatement(audit.context, `drap.${audit.recurso}.${remoto.method.toLowerCase()}`, "drap_resource", path.split("?")[0].slice(0, 180), {
+        status: result.status, idempotencyKey: remoto.idempotencyKey ?? null,
+      })]);
+    } catch (erro) { console.error("DRAP Backoffice auditoria da escrita financeira falhou", erro); }
+  }
   return { data: result.data, status: result.status, retryAfter: result.retryAfter };
 }
 
@@ -67,4 +78,13 @@ export function chaveIdempotenciaDe(request: Request): string | undefined {
   const bruto = request.headers.get("Idempotency-Key")?.trim();
   if (!bruto || !/^[A-Za-z0-9_-]{8,128}$/.test(bruto)) return undefined;
   return bruto;
+}
+
+/** Mesma chave, agora obrigatória. Toda escrita financeira na Drap (POST, PATCH, DELETE)
+ *  precisa de uma chave de idempotência para o retry seguro exigido pela regra 5 do
+ *  CLAUDE.md — sem ela, um timeout seguido de nova tentativa pode duplicar o efeito. */
+export function requireChaveIdempotencia(request: Request): string {
+  const chave = chaveIdempotenciaDe(request);
+  if (!chave) throw new ApiError(400, "idempotency_key_required", "Envie uma Idempotency-Key válida para qualquer escrita financeira.");
+  return chave;
 }

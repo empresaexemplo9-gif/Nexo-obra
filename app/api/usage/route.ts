@@ -3,14 +3,16 @@ import { z } from "zod";
 import {
   ApiError,
   apiRoute,
-  canManageOrganizationAccess,
   isPlatformSuperAdmin,
   jsonBody,
   requireOrganizationContext,
   validationError,
   type OrganizationContext,
+  requireFerramenta,
 } from "@/lib/server/backend";
+import { renewedSessionCookie } from "@/lib/server/auth";
 import { clientAccess } from "@/lib/server/portal";
+import { podeConsultarUsoDaEmpresa } from "@/lib/permissions";
 import {
   closeStaleUsageSessions,
   parseUsageRange,
@@ -39,6 +41,14 @@ function subjectFromContext(context: OrganizationContext): UsageSubject {
   };
 }
 
+// Resposta do batimento. Quem está usando renova a sessão aqui, depois de autenticado.
+async function heartbeatResponse(request: Request, body: object) {
+  const headers = new Headers({ "Cache-Control": "private, no-store" });
+  const cookie = await renewedSessionCookie(request);
+  if (cookie) headers.append("Set-Cookie", cookie);
+  return Response.json(body, { headers });
+}
+
 // Todo acesso conta: contratante, equipe, parceiro, prestador, manutenção, superadmin e
 // cliente do portal. O corpo só informa qual portal está aberto; identidade e empresa
 // continuam sendo resolvidas no servidor.
@@ -59,31 +69,33 @@ export async function POST(request: Request) {
         memberId: null,
         timeZone: "America/Sao_Paulo",
       });
-      return Response.json({ ...result, beatMs: USAGE_BEAT_MS }, { headers: { "Cache-Control": "private, no-store" } });
+      return heartbeatResponse(request, { ...result, beatMs: USAGE_BEAT_MS });
     }
 
     const context = await requireOrganizationContext(request, undefined, { allowUnacceptedTerms: true });
     const result = await recordUsageHeartbeat(context.db, subjectFromContext(context));
-    return Response.json({ ...result, beatMs: USAGE_BEAT_MS }, { headers: { "Cache-Control": "private, no-store" } });
+    return heartbeatResponse(request, { ...result, beatMs: USAGE_BEAT_MS });
   });
 }
 
 // Quem vê o quê: cada acesso vê o próprio histórico; o contratante e o administrador
-// veem toda a empresa em que estão; o superadministrador vê qualquer empresa e todos.
+// veem sua empresa; Financeiro/RH veem os dependentes; o superadministrador vê a plataforma.
 export async function GET(request: Request) {
   return apiRoute(async () => {
     const context = await requireOrganizationContext(request, undefined, { allowUnacceptedTerms: true });
+    requireFerramenta(context, "usage");
     const url = new URL(request.url);
     const range = parseUsageRange(url, context.organization.timezone);
     const platform = isPlatformSuperAdmin(context);
-    const wholeCompany = platform || canManageOrganizationAccess(context);
+    const wholeCompany = platform || podeConsultarUsoDaEmpresa(context.member.role);
+    const dependents = !wholeCompany && ["finance", "hr"].includes(context.member.role);
     const requestedOrganization = url.searchParams.get("organizationId");
     const requestedSubject = url.searchParams.get("subjectId");
 
     if (requestedOrganization && requestedOrganization !== context.organization.id && !platform) {
       throw new ApiError(403, "usage_scope_denied", "Você só acompanha o uso da empresa aberta.");
     }
-    if (requestedSubject && requestedSubject !== context.member.externalUserId && !wholeCompany) {
+    if (requestedSubject && requestedSubject !== context.member.externalUserId && !wholeCompany && !dependents) {
       throw new ApiError(403, "usage_scope_denied", "Seu acesso mostra apenas o seu próprio histórico.");
     }
 
@@ -92,13 +104,15 @@ export async function GET(request: Request) {
       ...range,
       timeZone: context.organization.timezone,
       organizationId: platform ? requestedOrganization ?? undefined : context.organization.id,
-      subjectId: wholeCompany ? requestedSubject ?? undefined : context.member.externalUserId,
+      subjectId: wholeCompany || dependents ? requestedSubject ?? undefined : context.member.externalUserId,
+      dependentViewerId: dependents ? context.member.externalUserId : undefined,
+      excludePlatformSubjects: !platform,
     });
 
     return Response.json({
       ...report,
       today: usageDayKey(Date.now(), context.organization.timezone),
-      scope: platform ? "platform" : wholeCompany ? "organization" : "self",
+      scope: platform ? "platform" : wholeCompany ? "organization" : dependents ? "dependents" : "self",
       viewer: { subjectId: context.member.externalUserId, role: context.member.role, displayName: context.user.displayName },
     }, { headers: { "Cache-Control": "private, no-store" } });
   });

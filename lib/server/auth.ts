@@ -1,4 +1,5 @@
 import { getDatabase } from "@/db";
+import { limparFalhasDeLogin, loginBloqueado, registrarFalhaDeLogin } from "@/lib/server/login-attempts";
 import { ApiError } from "@/lib/server/api-error";
 import { ensureLoginAttemptsTable } from "@/lib/server/migrations";
 import { runtimeEnv } from "@/lib/server/runtime";
@@ -15,11 +16,22 @@ import { runtimeEnv } from "@/lib/server/runtime";
 
 const SESSION_COOKIE = "__Host-nexo-session";
 const SESSION_DURATION_SECONDS = 12 * 60 * 60;
+// Renovação deslizante: quem está usando não cai a cada 12 horas. O cookie é reemitido
+// no batimento de uso quando já tem uma hora, até sete dias depois de a senha ter sido
+// digitada — daí em diante só entrando de novo.
+const RENEW_AFTER_MS = 60 * 60 * 1000;
+const MAX_SIGNED_IN_MS = 7 * 24 * 60 * 60 * 1000;
 const LOCK_WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
+const MAX_ATTEMPTS_POR_EMAIL = 20;
 const encoder = new TextEncoder();
 
 export type SessionUser = { id: string; email: string; displayName: string };
+/**
+ * Sessão lida do cookie: `issuedAt` (ms) permite recusar sessões anteriores à última troca
+ * de senha; `signedInAt` (ms) é quando a senha foi digitada e não muda na renovação.
+ */
+export type SessionRead = SessionUser & { issuedAt: number; signedInAt: number };
 
 function sessionSecret() {
   const env = runtimeEnv();
@@ -76,10 +88,11 @@ export function assertPasswordStrength(password: string) {
 // Sessão
 // ---------------------------------------------------------------------------
 
-export async function createSessionCookie(user: SessionUser) {
-  const expiresAt = Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS;
+export async function createSessionCookie(user: SessionUser, signedInAt?: number) {
+  const issuedAt = Date.now();
+  const expiresAt = Math.floor(issuedAt / 1000) + SESSION_DURATION_SECONDS;
   const payload = toBase64Url(encoder.encode(JSON.stringify({
-    sub: user.id, email: user.email, name: user.displayName, exp: expiresAt,
+    sub: user.id, email: user.email, name: user.displayName, exp: expiresAt, iat: issuedAt, auth: signedInAt ?? issuedAt,
   })));
   const signature = await sign(payload, sessionSecret());
   return {
@@ -93,7 +106,7 @@ export function clearSessionCookie() {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
 
-export async function readSessionUser(request: Request): Promise<SessionUser | null> {
+export async function readSessionUser(request: Request): Promise<SessionRead | null> {
   let secret: string;
   try { secret = sessionSecret(); } catch { return null; }
   const token = readCookie(request, SESSION_COOKIE);
@@ -103,18 +116,43 @@ export async function readSessionUser(request: Request): Promise<SessionUser | n
   if (!await verifySignature(payload, signature, secret)) return null;
   try {
     const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(payload))) as {
-      sub?: unknown; email?: unknown; name?: unknown; exp?: unknown;
+      sub?: unknown; email?: unknown; name?: unknown; exp?: unknown; iat?: unknown; auth?: unknown;
     };
     if (typeof parsed.sub !== "string" || typeof parsed.email !== "string") return null;
     if (typeof parsed.exp !== "number" || parsed.exp <= Math.floor(Date.now() / 1000)) return null;
-    return {
+    const read = {
       id: parsed.sub,
       email: parsed.email,
       displayName: typeof parsed.name === "string" && parsed.name ? parsed.name : parsed.email,
+      // Cookies emitidos antes deste campo: a emissão é o fim da validade menos a duração,
+      // arredondada para baixo ao segundo. Somar o resto do segundo evita derrubar a sessão
+      // aberta no próprio aceite do convite, gravado milissegundos antes do cookie.
+      issuedAt: typeof parsed.iat === "number" ? parsed.iat : (parsed.exp - SESSION_DURATION_SECONDS) * 1000 + 999,
     };
+    // Cookie anterior ao campo `auth`: a própria emissão é o limite seguro.
+    return { ...read, signedInAt: typeof parsed.auth === "number" ? parsed.auth : read.issuedAt };
   } catch {
     return null;
   }
+}
+
+/**
+ * Cookie novo para uma sessão em uso, ou nulo quando não é hora de renovar. Só chame
+ * depois de a requisição ter sido autenticada: a revogação por troca de senha é
+ * conferida antes, e uma sessão revogada nunca chega aqui.
+ */
+export async function renewedSessionCookie(request: Request, now = Date.now()) {
+  const session = await readSessionUser(request);
+  if (!session) return null;
+  if (now - session.issuedAt < RENEW_AFTER_MS) return null;
+  if (now - session.signedInAt >= MAX_SIGNED_IN_MS) return null;
+  // Confere de novo aqui: a requisição pode ter entrado por outro cookie (superadmin), e
+  // renovar uma sessão revogada ou de conta desativada apagaria a revogação.
+  const credential = await getDatabase().prepare("SELECT password_updated_at, active FROM user_credentials WHERE user_id = ?1")
+    .bind(session.id).first<{ password_updated_at: number; active: number }>();
+  if (credential && (credential.active !== 1 || credential.password_updated_at > session.issuedAt)) return null;
+  const renewed = await createSessionCookie({ id: session.id, email: session.email, displayName: session.displayName }, session.signedInAt);
+  return renewed.cookie;
 }
 
 // ---------------------------------------------------------------------------
@@ -130,12 +168,12 @@ export async function signIn(request: Request, email: string, password: string) 
   await ensureLoginAttemptsTable(db);
   const normalized = email.trim().toLowerCase();
   const fingerprint = `user:${normalized}:${await originFingerprint(request)}`;
+  // Segundo contador, só pelo e-mail: sem ele, quem troca de endereço a cada cinco
+  // tentativas testa senhas sem limite contra a mesma conta.
+  const porEmail = `user-all:${normalized}`;
   const now = Date.now();
 
-  const attempt = await db.prepare(
-    "SELECT failed_count, window_started_at, locked_until FROM superadmin_login_attempts WHERE fingerprint = ?1",
-  ).bind(fingerprint).first<{ failed_count: number; window_started_at: number; locked_until: number }>();
-  if (attempt && attempt.locked_until > now) {
+  if (await loginBloqueado(db, fingerprint, now) || await loginBloqueado(db, porEmail, now)) {
     throw new ApiError(429, "sign_in_locked", "Muitas tentativas. Aguarde 15 minutos e tente novamente.");
   }
 
@@ -145,25 +183,19 @@ export async function signIn(request: Request, email: string, password: string) 
 
   const valid = credential?.active === 1 && await passwordMatches(password, credential.password_hash);
   if (!valid) {
-    const withinWindow = attempt && now - attempt.window_started_at < LOCK_WINDOW_MS;
-    const failedCount = withinWindow ? attempt.failed_count + 1 : 1;
-    await db.prepare(
-      `INSERT INTO superadmin_login_attempts (fingerprint, failed_count, window_started_at, locked_until, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(fingerprint) DO UPDATE SET
-       failed_count = excluded.failed_count, window_started_at = excluded.window_started_at,
-       locked_until = excluded.locked_until, updated_at = excluded.updated_at`,
-    ).bind(fingerprint, failedCount, withinWindow ? attempt.window_started_at : now,
-      failedCount >= MAX_ATTEMPTS ? now + LOCK_WINDOW_MS : 0, now).run();
+    await registrarFalhaDeLogin(db, fingerprint, MAX_ATTEMPTS, LOCK_WINDOW_MS, now);
+    await registrarFalhaDeLogin(db, porEmail, MAX_ATTEMPTS_POR_EMAIL, LOCK_WINDOW_MS, now);
     // A mesma mensagem para e-mail inexistente e senha errada: não revela quem existe.
     throw new ApiError(401, "invalid_credentials", "E-mail ou senha inválidos.");
   }
 
-  await db.prepare("DELETE FROM superadmin_login_attempts WHERE fingerprint = ?1").bind(fingerprint).run();
+  await limparFalhasDeLogin(db, fingerprint, porEmail);
   return { id: credential.user_id, email: credential.email, displayName: credential.display_name };
 }
 
-// Grava a senha de quem aceita um convite. Idempotente por e-mail: reaceitar troca a senha
-// em vez de criar uma segunda credencial para a mesma pessoa.
+// Cria a senha de quem aceita um convite pela primeira vez. NUNCA sobrescreve: se o e-mail
+// já tem credencial, nada muda. Sobrescrever permitia a quem emite um convite para o e-mail
+// de outra pessoa trocar a senha dela pelo link.
 export function saveCredentialStatement(
   db: D1Database,
   user: { id: string; email: string; displayName: string },
@@ -173,10 +205,29 @@ export function saveCredentialStatement(
   return db.prepare(
     `INSERT INTO user_credentials (user_id, email, password_hash, display_name, active, password_updated_at, created_at)
      VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)
-     ON CONFLICT(email) DO UPDATE SET
-       password_hash = excluded.password_hash, display_name = excluded.display_name,
-       active = 1, password_updated_at = excluded.password_updated_at`,
+     ON CONFLICT(email) DO NOTHING`,
   ).bind(user.id, user.email.trim().toLowerCase(), passwordHash, user.displayName, now);
+}
+
+/** A senha foi trocada depois que esta sessão foi aberta? Então a sessão não vale mais. */
+export async function sessionPredatesPassword(session: SessionRead) {
+  const row = await getDatabase().prepare("SELECT password_updated_at FROM user_credentials WHERE user_id = ?1")
+    .bind(session.id).first<{ password_updated_at: number }>();
+  return Boolean(row && row.password_updated_at > session.issuedAt);
+}
+
+/** Troca da própria senha, conferindo a atual. Devolve a pessoa para emitir uma sessão nova. */
+export async function changeOwnPassword(session: SessionUser, currentPassword: string, newPassword: string) {
+  assertPasswordStrength(newPassword);
+  if (currentPassword === newPassword) throw new ApiError(400, "same_password", "A nova senha precisa ser diferente da atual.");
+  const db = getDatabase();
+  const credential = await db.prepare("SELECT password_hash FROM user_credentials WHERE user_id = ?1 AND active = 1")
+    .bind(session.id).first<{ password_hash: string }>();
+  if (!credential || !await passwordMatches(currentPassword, credential.password_hash)) {
+    throw new ApiError(401, "invalid_current_password", "A senha atual não confere.");
+  }
+  await db.prepare("UPDATE user_credentials SET password_hash = ?1, password_updated_at = ?2 WHERE user_id = ?3")
+    .bind(await hashPassword(newPassword), Date.now(), session.id).run();
 }
 
 export async function credentialExists(email: string) {

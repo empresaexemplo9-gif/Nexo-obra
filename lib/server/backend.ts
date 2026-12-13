@@ -11,9 +11,11 @@ import {
 } from "@/lib/permissions";
 import { CURRENT_TERMS_VERSION } from "@/lib/terms";
 import { MAINTENANCE_ORGANIZATION_ID, maintenanceOrganizationStatement, readMaintenanceIdentity } from "@/lib/server/maintenance";
-import { readSuperAdminIdentity, SUPERADMIN_DISPLAY_NAME, SUPERADMIN_USER_ID } from "@/lib/server/superadmin";
-import { readSessionUser } from "@/lib/server/auth";
+import { readSuperAdminIdentity, rejectCrossSiteMutation, SUPERADMIN_DISPLAY_NAME, SUPERADMIN_USER_ID } from "@/lib/server/superadmin";
+import { readSessionUser, sessionPredatesPassword } from "@/lib/server/auth";
 import { runtimeEnv } from "@/lib/server/runtime";
+import { configuracaoDaEmpresa } from "@/lib/server/empresa-config";
+import { aplicarModulosDaEmpresa, ferramentasDoMenu, type Ferramenta } from "@/lib/empresa-config";
 
 export { ApiError };
 
@@ -21,7 +23,11 @@ export type OrganizationContext = {
   db: D1Database;
   user: { id: string; email: string; displayName: string };
   member: { id: string; externalUserId: string; role: string; permissions: PermissionSet };
-  organization: { id: string; name: string; slug: string; timezone: string };
+  /**
+   * `enabledTools`: itens do menu que o superadministrador liberou para a empresa.
+   * `enabledModules`: dados que essas ferramentas precisam — o recorte das permissões.
+   */
+  organization: { id: string; name: string; slug: string; timezone: string; enabledModules: PermissionModule[]; enabledTools: Ferramenta[] };
   termsAccepted: boolean;
 };
 
@@ -48,6 +54,9 @@ export async function requireOrganizationContext(
   allowedRoles?: readonly string[],
   options: { allowUnacceptedTerms?: boolean } = {},
 ): Promise<OrganizationContext> {
+  // Toda escrita de dado de negócio passa por aqui. A trava contra outro site ficava só nas
+  // rotas administrativas; orçamento, CRM, obra e financeiro dependiam apenas do SameSite.
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase())) rejectCrossSiteMutation(request);
   const identity = await authenticatedIdentity(request);
   const db = getDatabase();
   // O superadministrador opera qualquer empresa com poder total: sem papel exigido,
@@ -55,9 +64,12 @@ export async function requireOrganizationContext(
   if (identity.scope === "superadmin") return superAdminContext(db, identity, request);
   const memberships = await findMemberships(db, identity);
   if (memberships.length === 0) {
-    throw new ApiError(403, "membership_required", "Sua conta ainda não pertence a uma empresa na H.OIKOS.");
+    throw new ApiError(403, "membership_required", "Sua conta ainda não pertence a uma empresa no DRAP Backoffice.");
   }
   const requestedOrganizationId = selectedOrganizationId(request);
+  if (requestedOrganizationId && !memberships.some((item) => item.organization_id === requestedOrganizationId)) {
+    throw new ApiError(403, "organization_forbidden", "Você não participa da empresa selecionada. Selecione uma empresa autorizada.");
+  }
   const membership = memberships.find((item) => item.organization_id === requestedOrganizationId) ?? memberships[0];
   await assertPlatformAccess(membership.organization_id, identity.email, identity.id);
   if (allowedRoles && !allowedRoles.includes(membership.role)) {
@@ -84,7 +96,11 @@ export async function authenticatedIdentity(request: Request): Promise<Authentic
 
   // Sessão própria da plataforma: cookie assinado, emitido só depois de conferir a senha.
   const session = await readSessionUser(request);
-  if (session) return { id: session.id, email: session.email, displayName: session.displayName };
+  if (session) {
+    // Trocar a senha encerra as sessões abertas antes, inclusive a de quem a descobriu.
+    if (await sessionPredatesPassword(session)) throw new ApiError(401, "session_revoked", "Sua senha foi alterada. Entre novamente.");
+    return { id: session.id, email: session.email, displayName: session.displayName };
+  }
 
   if (identityHeadersTrusted()) {
     const userId = request.headers.get("oai-authenticated-user-id")?.trim();
@@ -185,8 +201,12 @@ async function superAdminContext(
   identity: AuthenticatedIdentity,
   request: Request,
 ): Promise<OrganizationContext> {
-  const organization = await superAdminOrganization(db, request);
-  const member = await superAdminMember(db, organization.id, identity.email);
+  const found = await superAdminOrganization(db, request);
+  const member = await superAdminMember(db, found.id, identity.email);
+  // O superadministrador continua com tudo, inclusive módulo desligado: é ele quem
+  // configura e dá suporte. A lista vai junto para a tela mostrar o que a empresa tem.
+  const configuracao = await configuracaoDaEmpresa(db, found.id);
+  const organization = { ...found, enabledModules: configuracao.modulos, enabledTools: configuracao.ferramentas };
   return {
     db,
     user: { id: identity.id, email: identity.email, displayName: identity.displayName },
@@ -220,6 +240,10 @@ async function contextFromMembership(db: D1Database, identity: AuthenticatedIden
     `SELECT id FROM terms_acceptances WHERE organization_id = ?1 AND terms_version = ?2
      AND (external_user_id = ?3 OR lower(email) = lower(?4)) LIMIT 1`,
   ).bind(membership.organization_id, CURRENT_TERMS_VERSION, identity.id, identity.email).first();
+  // Permissão efetiva = o que o membro recebeu ∩ o que a empresa contratou. Recortar aqui,
+  // no único ponto que monta o contexto, faz toda rota que já confere módulo respeitar o
+  // contrato sem mudar uma linha dela. Vale também para o contratante.
+  const { modulos: enabledModules, ferramentas: enabledTools } = await configuracaoDaEmpresa(db, membership.organization_id);
   return {
     db,
     user: { id: identity.id, email: identity.email, displayName: membership.member_name || identity.displayName },
@@ -227,13 +251,15 @@ async function contextFromMembership(db: D1Database, identity: AuthenticatedIden
       id: membership.member_id,
       externalUserId: membership.external_user_id,
       role: membership.role,
-      permissions: parseStoredPermissions(membership.permissions_json, membership.role),
+      permissions: aplicarModulosDaEmpresa(parseStoredPermissions(membership.permissions_json, membership.role), enabledModules),
     },
     organization: {
       id: membership.organization_id,
       name: membership.organization_name,
       slug: membership.organization_slug,
       timezone: membership.timezone,
+      enabledModules,
+      enabledTools,
     },
     termsAccepted: Boolean(acceptedTerms),
   };
@@ -251,6 +277,17 @@ export function requireModulePermission(context: OrganizationContext, module: Pe
   if (!isPlatformSuperAdmin(context) && !context.member.permissions[module][action]) {
     throw new ApiError(403, "module_permission_denied", "Seu acesso não permite esta operação.");
   }
+}
+
+/**
+ * Trava por ferramenta, para telas que dividem o mesmo grupo de dados (Comunicação e
+ * Visão geral, Editor CAD e Prancheta, Propostas e Orçamentos). O superadministrador
+ * passa sempre: é ele quem configura e dá suporte.
+ */
+export function requireFerramenta(context: OrganizationContext, ferramenta: Ferramenta) {
+  if (isPlatformSuperAdmin(context) || context.organization.enabledTools.includes(ferramenta)) return;
+  const rotulo = ferramentasDoMenu.find((item) => item.id === ferramenta)?.rotulo ?? ferramenta;
+  throw new ApiError(403, "tool_not_contracted", `${rotulo} não está disponível para esta empresa.`);
 }
 
 export function canManageOrganizationAccess(context: OrganizationContext) {
@@ -338,7 +375,7 @@ export async function apiRoute(operation: () => Promise<Response>): Promise<Resp
     // caía no genérico.
     const message = cadeiaDeErros(error).join(" | ").toLowerCase();
     if (message.includes("no such table") || message.includes("no such column")) {
-      console.error("H.OIKOS banco desatualizado", error);
+      console.error("DRAP Backoffice banco desatualizado", error);
       return Response.json({
         error: "O banco de dados está desatualizado: falta aplicar as migrações. Entre em /superadmin e use “Atualizar banco de dados”.",
         code: "database_not_migrated",
@@ -349,13 +386,13 @@ export async function apiRoute(operation: () => Promise<Response>): Promise<Resp
     // concluir a operação": o usuário não tinha como saber que o problema era a conexão,
     // muito menos qual das duas variáveis conferir.
     if (/unauthorized|url_invalid|url_scheme|hrana|websocket|fetch failed|econnrefused|enotfound|certificate|timed out/i.test(message)) {
-      console.error("H.OIKOS banco inalcançável", error);
+      console.error("DRAP Backoffice banco inalcançável", error);
       return Response.json({
         error: "O banco de dados não respondeu. Confira a URL e o token do banco na configuração da publicação.",
         code: "database_unreachable",
       }, { status: 503 });
     }
-    console.error("H.OIKOS API failure", error);
+    console.error("DRAP Backoffice API failure", error);
     // O nome da classe da exceção vai junto. Só o nome: a mensagem do driver pode conter
     // endereço ou token, o nome nunca contém. Sem isso, "não foi possível concluir a
     // operação" é um beco sem saída para quem não tem acesso ao log do servidor — foi

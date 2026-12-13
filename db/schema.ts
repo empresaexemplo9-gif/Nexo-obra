@@ -65,6 +65,68 @@ export const platformAuditEvents = sqliteTable("platform_audit_events", {
   createdAt: integer("created_at").notNull(),
 }, (t) => [index("idx_platform_audit_org_created").on(t.organizationId, t.createdAt)]);
 
+/**
+ * O que foi apagado da plataforma, e por quem.
+ *
+ * ─── POR QUE NÃO CABE EM `platform_audit_events` ───
+ *
+ * Aquela tabela exige `organization_id` com chave estrangeira para `organizations`. Um
+ * registro de "esta empresa foi apagada" não tem onde apontar: a empresa deixou de
+ * existir no mesmo instante, e a linha de auditoria dela sai junto na exclusão.
+ *
+ * O resultado seria a ação mais destrutiva do produto sendo também a única sem rastro.
+ * Por isso esta tabela não tem chave estrangeira nenhuma, de propósito: o que ela guarda
+ * é justamente aquilo que não existe mais. `rotulo` preserva o nome legível, porque um
+ * UUID solto não responde "qual empresa era essa?" seis meses depois.
+ */
+export const platformDeletions = sqliteTable("platform_deletions", {
+  id: text("id").primaryKey(),
+  /** 'organization', 'account' ou 'invitation'. */
+  tipo: text("tipo").notNull(),
+  subjectId: text("subject_id").notNull(),
+  /** Nome da empresa, e-mail da conta — o que identifica para um humano. */
+  rotulo: text("rotulo").notNull(),
+  /** Quem mandou apagar. */
+  actor: text("actor").notNull(),
+  detailsJson: text("details_json").notNull().default("{}"),
+  createdAt: integer("created_at").notNull(),
+}, (t) => [index("idx_platform_deletions_created").on(t.createdAt)]);
+
+/**
+ * Pedido de reunião feito por visitante, depois de testar a demonstração pública.
+ *
+ * É dado da plataforma, não de uma empresa: quem pede ainda não é cliente, então não há
+ * `organization_id`. IP e navegador entram só como hash, para limitar repetição sem
+ * guardar o dado bruto.
+ */
+export const meetingRequests = sqliteTable("meeting_requests", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  company: text("company").notNull(),
+  email: text("email").notNull(),
+  phone: text("phone").notNull(),
+  /** Faixa de tamanho da equipe, das opções de `lib/reunioes.ts`. */
+  teamSize: text("team_size").notNull(),
+  /** 'meeting' (pedido de reunião) ou 'proposal' (pedido de envio de proposta). */
+  kind: text("kind").notNull().default("meeting"),
+  /** Dia preferido (AAAA-MM-DD) e período; vazios no pedido de proposta. A reunião só
+   *  existe depois da confirmação humana. */
+  preferredDay: text("preferred_day").notNull(),
+  preferredPeriod: text("preferred_period").notNull(),
+  message: text("message"),
+  /** De onde a pessoa veio na demonstração: 'home', 'painel', 'cad', 'layout' ou 'documentos'. */
+  origin: text("origin").notNull().default("home"),
+  /** 'new', 'contacted' ou 'closed'. */
+  status: text("status").notNull().default("new"),
+  ipHash: text("ip_hash").notNull(),
+  userAgentHash: text("user_agent_hash").notNull(),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+}, (t) => [
+  index("idx_meeting_requests_created").on(t.createdAt),
+  index("idx_meeting_requests_ip").on(t.ipHash, t.createdAt),
+]);
+
 export const members = sqliteTable("members", {
   id: text("id").primaryKey(),
   organizationId: text("organization_id").notNull().references(() => organizations.id),
@@ -288,6 +350,9 @@ export const budgetVersions = sqliteTable("budget_versions", {
   bdiPercent: real("bdi_percent").notNull().default(0),
   marginPercent: real("margin_percent").notNull().default(0),
   totalCents: integer("total_cents").notNull().default(0),
+  // Composição do BDI (administração, seguro, risco, despesa financeira, lucro e tributos)
+  // que gerou `bdi_percent`. Nulo quando o percentual foi digitado direto.
+  bdiBreakdownJson: text("bdi_breakdown_json"),
   sentAt: text("sent_at"),
   approvedAt: text("approved_at"),
   ...timestamps,
@@ -309,7 +374,55 @@ export const budgetItems = sqliteTable("budget_items", {
   unitPriceCents: integer("unit_price_cents").notNull().default(0),
   source: text("source").notNull().default("manual"),
   sourceReference: text("source_reference"),
+  // item | group. Grupo é a etapa do orçamento: não tem preço, soma os itens filhos.
+  kind: text("kind").notNull().default("item"),
+  // material | mao_de_obra | equipamento | terceiros | servico
+  costType: text("cost_type").notNull().default("servico"),
+  // Memória de cálculo da quantidade, em texto livre ("2 × (3,50 + 4,20) × 2,80").
+  calcMemory: text("calc_memory").notNull().default(""),
 }, (table) => [index("idx_budget_items_version_order").on(table.budgetVersionId, table.sortOrder)]);
+
+// Proposta comercial enviada ao cliente. O conteúdo é um documento próprio (cópia editável
+// dos itens do orçamento de origem), porque a proposta é editada em qualquer parte sem
+// mexer no orçamento. O aceite guarda uma cópia exata do que o cliente leu.
+export const proposals = sqliteTable("proposals", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").references(() => projects.id),
+  clientId: text("client_id").references(() => clients.id),
+  budgetVersionId: text("budget_version_id").references(() => budgetVersions.id),
+  code: text("code").notNull(),
+  title: text("title").notNull(),
+  recipientName: text("recipient_name").notNull().default(""),
+  recipientEmail: text("recipient_email"),
+  recipientPhone: text("recipient_phone"),
+  contentJson: text("content_json").notNull(),
+  totalCents: integer("total_cents").notNull().default(0),
+  validityDays: integer("validity_days").notNull().default(15),
+  status: text("status").notNull().default("draft"),
+  linkNonce: text("link_nonce").notNull(),
+  scheduledAt: integer("scheduled_at"),
+  scheduledChannel: text("scheduled_channel"),
+  issuedAt: integer("issued_at"),
+  sentAt: integer("sent_at"),
+  sentChannel: text("sent_channel"),
+  firstViewedAt: integer("first_viewed_at"),
+  lastViewedAt: integer("last_viewed_at"),
+  viewCount: integer("view_count").notNull().default(0),
+  acceptedAt: integer("accepted_at"),
+  acceptedName: text("accepted_name"),
+  acceptedDocument: text("accepted_document"),
+  acceptedSnapshotJson: text("accepted_snapshot_json"),
+  acceptedIpHash: text("accepted_ip_hash"),
+  acceptedUserAgentHash: text("accepted_user_agent_hash"),
+  noticeAckAt: integer("notice_ack_at"),
+  createdByName: text("created_by_name").notNull(),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_proposals_org_code").on(table.organizationId, table.code),
+  index("idx_proposals_org_status").on(table.organizationId, table.status, table.updatedAt),
+]);
 
 export const budgetCatalogItems = sqliteTable("budget_catalog_items", {
   id: text("id").primaryKey(),
@@ -343,6 +456,8 @@ export const crmOpportunities = sqliteTable("crm_opportunities", {
   nextActionAt: text("next_action_at"),
   wonProjectId: text("won_project_id").references(() => projects.id),
   lostReason: text("lost_reason"),
+  // Como o lead chegou (indicação, site, Instagram…): base da análise de conversão.
+  source: text("source").notNull().default(""),
   ...timestamps,
 }, (table) => [
   index("idx_crm_org_stage").on(table.organizationId, table.stage),
@@ -373,6 +488,16 @@ export const integrationConnections = sqliteTable("integration_connections", {
   status: text("status").notNull().default("active"),
   lastSyncedAt: text("last_synced_at"),
   lastError: text("last_error"),
+  // Credencial da empresa no provedor, cifrada (lib/server/segredos.ts). Chega uma vez
+  // só, na resposta do provisionamento, e precisa sobreviver a isso. Em claro aqui seria
+  // a chave do financeiro de todas as empresas atendidas numa cópia de backup.
+  apiTokenEncrypted: text("api_token_encrypted"),
+  // Segredo com que o provedor assina os webhooks desta empresa. Mesma guarda.
+  webhookSecretEncrypted: text("webhook_secret_encrypted"),
+  // Como esta conexão nasceu: 'provisionado' (a plataforma criou a empresa no provedor)
+  // ou 'vinculado' (a empresa já existia e o dono dela consentiu). NULL = conexão antiga,
+  // configurada à mão por variável de ambiente.
+  origem: text("origem"),
   ...timestamps,
 }, (table) => [
   uniqueIndex("uidx_integrations_provider_external_company").on(table.provider, table.externalCompanyId),
@@ -413,6 +538,58 @@ export const financialChargeRequests = sqliteTable("financial_charge_requests", 
   uniqueIndex("uidx_financial_charge_org_idempotency").on(table.organizationId, table.idempotencyKey),
   index("idx_financial_charge_org_project_created").on(table.organizationId, table.projectId, table.createdAt),
   index("idx_financial_charge_org_status_due").on(table.organizationId, table.status, table.dueDate),
+]);
+
+/**
+ * Pedidos de emissão de nota fiscal feitos daqui.
+ *
+ * ─── O QUE ESTA TABELA É, E O QUE ELA NÃO É ───
+ *
+ * Ela NÃO é a nota. A nota é do serviço fiscal e da prefeitura; quem diz se foi
+ * autorizada é a prefeitura, e é lá que ela vale. Guardar uma cópia do status como se
+ * fosse verdade própria criaria uma segunda fonte, e o dia em que as duas divergissem
+ * seria justamente o dia de uma nota rejeitada exibida como emitida.
+ *
+ * O que ela guarda é o PEDIDO: que obra, que cliente, que valor, com qual chave de
+ * idempotência, e qual identificador o serviço fiscal devolveu. Sem isso, um tempo
+ * esgotado no meio da emissão deixaria a plataforma sem saber se a nota saiu — e a
+ * segunda tentativa emitiria a segunda nota, que só se desfaz com cancelamento, que tem
+ * prazo e justificativa.
+ *
+ * `fiscal_status` e `fiscal_synced_at` são espelho declarado, não verdade: o valor vem da
+ * última resposta real do serviço fiscal, e a data diz quando foi. A tela mostra os dois
+ * juntos para poder dizer "confirmado às 14h32" em vez de afirmar um estado que ninguém
+ * conferiu agora.
+ */
+export const fiscalNoteRequests = sqliteTable("fiscal_note_requests", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").notNull().references(() => projects.id),
+  clientId: text("client_id").references(() => clients.id),
+  idempotencyKey: text("idempotency_key").notNull(),
+  description: text("description").notNull(),
+  amountCents: integer("amount_cents").notNull(),
+  /** Do pedido, não da nota: `pending` (enviado, sem confirmação), `sent` (o serviço
+   *  fiscal aceitou e devolveu identificador) ou `failed` (recusado ou sem resposta). */
+  status: text("status").notNull().default("pending"),
+  /** Identificador da nota no serviço fiscal. É por ele que o status real é consultado. */
+  externalNoteId: text("external_note_id"),
+  /** 'homologacao' ou 'producao' — quem decide é o cadastro fiscal da empresa, lá. */
+  ambiente: text("ambiente"),
+  /** Espelho do último status real: processando, autorizada, cancelada ou erro. */
+  fiscalStatus: text("fiscal_status"),
+  fiscalSyncedAt: text("fiscal_synced_at"),
+  /** Número, verificação e links saem da prefeitura. Ficam aqui só para a listagem não
+   *  precisar de uma consulta por linha; a tela sempre diz de quando são. */
+  numero: text("numero"),
+  urlPdf: text("url_pdf"),
+  /** Motivo da recusa, como veio de lá. Trocar por texto genérico obrigaria a abrir
+   *  chamado para descobrir o que a própria pessoa corrigiria. */
+  lastError: text("last_error"),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex("uidx_fiscal_note_org_idempotency").on(table.organizationId, table.idempotencyKey),
+  index("idx_fiscal_note_org_project_created").on(table.organizationId, table.projectId, table.createdAt),
 ]);
 
 export const superadminLoginAttempts = sqliteTable("superadmin_login_attempts", {
@@ -573,6 +750,25 @@ export const userCredentials = sqliteTable("user_credentials", {
   createdAt: integer("created_at").notNull(),
 }, (t) => [uniqueIndex("uidx_user_credentials_email").on(t.email)]);
 
+// Link de uso único para criar uma nova senha. Sem serviço de e-mail, quem esquece a senha
+// recebe o link de um administrador da empresa (ou do superadministrador), como no convite.
+// Só o hash do token fica aqui; o link vale 24 horas e um novo cancela o anterior.
+export const passwordResets = sqliteTable("password_resets", {
+  id: text("id").primaryKey(),
+  tokenHash: text("token_hash").notNull(),
+  userId: text("user_id").notNull(),
+  email: text("email").notNull(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  createdBy: text("created_by").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  usedAt: integer("used_at"),
+  revokedAt: integer("revoked_at"),
+  createdAt: integer("created_at").notNull(),
+}, (t) => [
+  uniqueIndex("uidx_password_resets_token").on(t.tokenHash),
+  index("idx_password_resets_user").on(t.userId),
+]);
+
 // Fonte própria da SINAPI: competência baixada da Caixa, conferida e só então publicada.
 //
 // A SINAPI é a referência oficial de custo da construção civil, publicada mensalmente pela
@@ -641,5 +837,601 @@ export const sinapiSync = sqliteTable("sinapi_sync", {
   lockToken: text("lock_token"),
   lockedUntil: integer("locked_until").notNull().default(0),
   lastChecked: integer("last_checked"),
+  lastError: text("last_error"),
+});
+
+// ## Prancheta
+//
+// Prancha de desenho da empresa. O documento inteiro fica num único JSON (`documento`),
+// e não em uma tabela por elemento, por uma razão prática: um traço só tem sentido junto
+// dos outros, e salvar planta é sempre salvar a versão inteira. Espalhar 5 mil elementos
+// em linhas transformaria cada gravação em transação gigante sem ganhar consulta nenhuma
+// — ninguém pergunta ao banco "quais tomadas existem"; pergunta à planta aberta.
+//
+// `revisao` é o que impede que duas abas abertas se sobrescrevam em silêncio: quem grava
+// declara a revisão que leu, e o servidor recusa se ela já avançou.
+export const studioDrawings = sqliteTable("studio_drawings", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  // Prancha pode nascer solta — o estudo vem antes do projeto existir no sistema.
+  projectId: text("project_id").references(() => projects.id),
+  nome: text("nome").notNull(),
+  // planta | corte | elevacao | detalhe | apresentacao: muda o carimbo e o que se espera
+  // ver, não a geometria.
+  especie: text("especie").notNull().default("planta"),
+  documento: text("documento").notNull(),
+  revisao: integer("revisao").notNull().default(1),
+  criadoPorMembroId: text("criado_por_membro_id").references(() => members.id),
+  atualizadoPorMembroId: text("atualizado_por_membro_id").references(() => members.id),
+  ...timestamps,
+}, (table) => [
+  index("idx_studio_drawings_org").on(table.organizationId, table.updatedAt),
+  index("idx_studio_drawings_org_project").on(table.organizationId, table.projectId),
+]);
+
+// Biblioteca de imagens da empresa: mobiliário recortado, textura, foto de referência e o
+// PDF ou imagem usado como fundo de traçado. Os bytes vão cifrados para o armazenamento,
+// pelo mesmo caminho das fotos do diário; aqui fica só a chave e o que descreve o item.
+//
+// O DWG entra aqui como anexo e é assumido como anexo: não existe leitor livre confiável
+// do formato, e abrir uma planta errada é pior do que dizer que não abre.
+export const studioAssets = sqliteTable("studio_assets", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  storageKey: text("storage_key").notNull(),
+  nome: text("nome").notNull(),
+  mimeType: text("mime_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  // mobilia | textura | referencia | fundo | anexo
+  categoria: text("categoria").notNull().default("referencia"),
+  // Medida real do objeto, quando conhecida: um sofá colado na planta sem escala mente
+  // sobre o espaço que sobra na sala.
+  larguraMm: integer("largura_mm"),
+  alturaMm: integer("altura_mm"),
+  enviadoPorMembroId: text("enviado_por_membro_id").references(() => members.id),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("uidx_studio_assets_storage_key").on(table.storageKey),
+  index("idx_studio_assets_org").on(table.organizationId, table.categoria),
+]);
+
+// Vigilância das fontes dos parâmetros normativos.
+//
+// Guarda a impressão digital do que a página da norma dizia na última conferência. É o
+// que permite avisar "a NBR 5410 mudou de página" sem API e sem custo — e é tudo o que
+// esta tabela faz: ela não guarda parâmetro, guarda o sinal de que alguém precisa olhar.
+//
+// Global, e não por empresa: a norma é a mesma para todo mundo.
+export const parametroFontes = sqliteTable("parametro_fontes", {
+  id: text("id").primaryKey(),
+  assinatura: text("assinatura"),
+  // igual | mudou | primeira | inalcancavel
+  estado: text("estado"),
+  detalhe: text("detalhe"),
+  conferidoEm: integer("conferido_em"),
+  // Momento em que uma pessoa olhou a mudança e deu por resolvida. Enquanto for nulo e o
+  // estado for "mudou", o aviso continua de pé.
+  revisadoEm: integer("revisado_em"),
+  revisadoPor: text("revisado_por"),
+});
+
+// Arquivo da empresa guardado em partes cifradas.
+//
+// A função da Vercel recusa corpo acima de 4,5 MB, e planta em DWG ou PDF passa disso
+// com frequência. Então o arquivo sobe em partes de até 3 MB, cada uma cifrada como as
+// fotos do diário, e desce do mesmo jeito: o navegador junta as partes e devolve o
+// arquivo byte a byte, no formato original.
+//
+// Um mesmo arquivo serve à Prancheta e à Comunicação. `in_library` diz se ele aparece
+// na biblioteca da Prancheta; mensagens apontam para ele por `chat_message_files`. O
+// objeto só é apagado quando não está na biblioteca e nenhuma mensagem o usa.
+export const orgFiles = sqliteTable("org_files", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").references(() => projects.id),
+  name: text("name").notNull(),
+  extension: text("extension").notNull().default(""),
+  mimeType: text("mime_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  chunkSize: integer("chunk_size").notNull(),
+  chunkCount: integer("chunk_count").notNull(),
+  // uploading | ready
+  status: text("status").notNull().default("uploading"),
+  inLibrary: integer("in_library").notNull().default(0),
+  // Arquivo de origem de uma conversão e o tipo dela (dwg-dxf, dxf-pdf, pdf-png…).
+  sourceFileId: text("source_file_id"),
+  conversion: text("conversion"),
+  uploadedByMemberId: text("uploaded_by_member_id").notNull(),
+  uploadedByName: text("uploaded_by_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  readyAt: text("ready_at"),
+}, (table) => [
+  index("idx_org_files_library").on(table.organizationId, table.inLibrary, table.status),
+  index("idx_org_files_source").on(table.organizationId, table.sourceFileId, table.conversion),
+]);
+
+export const orgFileChunks = sqliteTable("org_file_chunks", {
+  id: text("id").primaryKey(),
+  fileId: text("file_id").notNull().references(() => orgFiles.id),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  chunkIndex: integer("chunk_index").notNull(),
+  storageKey: text("storage_key").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_org_file_chunks_part").on(table.fileId, table.chunkIndex),
+  uniqueIndex("uidx_org_file_chunks_storage_key").on(table.storageKey),
+]);
+
+// Comunicação interna da empresa. Canal é aberto a todo membro ativo da empresa;
+// conversa direta só aos dois participantes. `key` impede canal repetido e duas
+// conversas diretas entre as mesmas pessoas.
+export const chatChannels = sqliteTable("chat_channels", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  // canal | direta
+  kind: text("kind").notNull(),
+  key: text("key").notNull(),
+  name: text("name"),
+  createdByMemberId: text("created_by_member_id").notNull(),
+  createdAt: text("created_at").notNull(),
+  lastMessageAt: text("last_message_at"),
+}, (table) => [
+  uniqueIndex("uidx_chat_channels_key").on(table.organizationId, table.key),
+]);
+
+// Participante da conversa direta e marca de leitura de qualquer conversa.
+export const chatParticipants = sqliteTable("chat_participants", {
+  id: text("id").primaryKey(),
+  channelId: text("channel_id").notNull().references(() => chatChannels.id),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  memberId: text("member_id").notNull(),
+  isMember: integer("is_member").notNull().default(0),
+  lastReadAt: text("last_read_at"),
+}, (table) => [
+  uniqueIndex("uidx_chat_participants_member").on(table.channelId, table.memberId),
+  index("idx_chat_participants_org_member").on(table.organizationId, table.memberId),
+]);
+
+export const chatMessages = sqliteTable("chat_messages", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  channelId: text("channel_id").notNull().references(() => chatChannels.id),
+  authorMemberId: text("author_member_id").notNull(),
+  authorName: text("author_name").notNull(),
+  // Gerado pelo navegador: reenviar depois de falha de rede não duplica a mensagem.
+  clientKey: text("client_key").notNull(),
+  body: text("body").notNull().default(""),
+  // mensagem | lembrete
+  kind: text("kind").notNull().default("mensagem"),
+  createdAt: text("created_at").notNull(),
+  editedAt: text("edited_at"),
+  deletedAt: text("deleted_at"),
+}, (table) => [
+  uniqueIndex("uidx_chat_messages_client_key").on(table.organizationId, table.authorMemberId, table.clientKey),
+  index("idx_chat_messages_channel").on(table.organizationId, table.channelId, table.createdAt),
+]);
+
+export const chatMessageFiles = sqliteTable("chat_message_files", {
+  id: text("id").primaryKey(),
+  messageId: text("message_id").notNull().references(() => chatMessages.id),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  fileId: text("file_id").notNull().references(() => orgFiles.id),
+  position: integer("position").notNull().default(0),
+}, (table) => [
+  uniqueIndex("uidx_chat_message_files").on(table.messageId, table.fileId),
+  index("idx_chat_message_files_file").on(table.organizationId, table.fileId),
+]);
+
+// Lembrete criado na conversa. Aparece em "Lembretes do dia" para quem ele se destina
+// (uma pessoa, ou todos que participam da conversa) até alguém marcar como feito.
+export const chatReminders = sqliteTable("chat_reminders", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  channelId: text("channel_id").notNull().references(() => chatChannels.id),
+  messageId: text("message_id").notNull().references(() => chatMessages.id),
+  createdByMemberId: text("created_by_member_id").notNull(),
+  createdByName: text("created_by_name").notNull(),
+  targetMemberId: text("target_member_id"),
+  text: text("text").notNull(),
+  dueDay: text("due_day").notNull(),
+  doneAt: text("done_at"),
+  doneByName: text("done_by_name"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_chat_reminders_message").on(table.messageId),
+  index("idx_chat_reminders_due").on(table.organizationId, table.doneAt, table.dueDay),
+]);
+
+// Criador de layout: planta com móveis, eletrodomésticos e veículos, e prévia 3D gerada
+// dela. O conteúdo é geometria validada (lib/layout.ts); imagem nunca é guardada aqui, é
+// gerada do documento e vai para a Prancheta quando a pessoa exporta.
+export const layouts = sqliteTable("layouts", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").references(() => projects.id),
+  name: text("name").notNull(),
+  contentJson: text("content_json").notNull(),
+  // Controle de edição concorrente: salvar exige a revisão que a pessoa abriu.
+  revision: integer("revision").notNull().default(1),
+  createdByName: text("created_by_name").notNull(),
+  updatedByName: text("updated_by_name").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_layouts_org_updated").on(table.organizationId, table.updatedAt),
+]);
+
+// ## Compras
+//
+// O ciclo inteiro de suprimento de uma obra: o que precisa ser orçado, as cotações dos
+// fornecedores, a escolha, o pedido e a entrega. Dinheiro sempre em centavos; o total
+// comprado é congelado no momento do pedido para que mexer numa cotação depois não
+// reescreva o que foi combinado com o fornecedor.
+//
+// O financeiro oficial continua na Drap: nada aqui é saldo nem lançamento.
+export const suppliers = sqliteTable("suppliers", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  name: text("name").notNull(),
+  document: text("document"),
+  contactName: text("contact_name").notNull().default(""),
+  email: text("email").notNull().default(""),
+  phone: text("phone").notNull().default(""),
+  city: text("city").notNull().default(""),
+  uf: text("uf").notNull().default(""),
+  categories: text("categories").notNull().default(""),
+  // Condição que o fornecedor costuma oferecer — sugestão ao lançar a cotação.
+  paymentTerms: text("payment_terms").notNull().default(""),
+  leadTimeDays: integer("lead_time_days"),
+  // 1 a 5: quanto o fornecedor aceita negociar (preço, parcelamento, troca, prazo).
+  negotiationScore: integer("negotiation_score"),
+  notes: text("notes").notNull().default(""),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  // Conferência do CNPJ na Receita Federal, feita pelo servidor. Nulo até alguém pedir.
+  registryName: text("registry_name"),
+  registryStatus: text("registry_status"),
+  registryActivity: text("registry_activity"),
+  registryCheckedAt: text("registry_checked_at"),
+  ...timestamps,
+}, (table) => [
+  index("idx_suppliers_org_name").on(table.organizationId, table.name),
+  uniqueIndex("uidx_suppliers_org_document").on(table.organizationId, table.document),
+]);
+
+export const purchaseProducts = sqliteTable("purchase_products", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  code: text("code").notNull().default(""),
+  name: text("name").notNull(),
+  category: text("category").notNull().default("Geral"),
+  unit: text("unit").notNull().default("un"),
+  brand: text("brand").notNull().default(""),
+  specification: text("specification").notNull().default(""),
+  // manual | goinfra | sinapi | biblioteca
+  source: text("source").notNull().default("manual"),
+  // Identificador do item na fonte (tabela, referência e código). Nulo no cadastro manual.
+  sourceReference: text("source_reference"),
+  referenceCostCents: integer("reference_cost_cents"),
+  referenceLabel: text("reference_label").notNull().default(""),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  ...timestamps,
+}, (table) => [
+  index("idx_purchase_products_org_name").on(table.organizationId, table.name),
+  uniqueIndex("uidx_purchase_products_org_reference").on(table.organizationId, table.sourceReference),
+]);
+
+export const purchaseRequests = sqliteTable("purchase_requests", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  number: integer("number").notNull(),
+  projectId: text("project_id").references(() => projects.id),
+  title: text("title").notNull(),
+  // a_orcar | a_comprar | comprado | em_entrega | entregue | cancelado
+  status: text("status").notNull().default("a_orcar"),
+  priority: text("priority").notNull().default("normal"),
+  neededBy: text("needed_by"),
+  deliveryAddress: text("delivery_address").notNull().default(""),
+  notes: text("notes").notNull().default(""),
+  selectedQuoteId: text("selected_quote_id"),
+  orderNumber: text("order_number").notNull().default(""),
+  orderedAt: text("ordered_at"),
+  purchasedTotalCents: integer("purchased_total_cents"),
+  expectedDeliveryDate: text("expected_delivery_date"),
+  carrier: text("carrier").notNull().default(""),
+  trackingCode: text("tracking_code").notNull().default(""),
+  dispatchedAt: text("dispatched_at"),
+  deliveredAt: text("delivered_at"),
+  cancelReason: text("cancel_reason").notNull().default(""),
+  revision: integer("revision").notNull().default(1),
+  createdByName: text("created_by_name").notNull(),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex("uidx_purchase_requests_org_number").on(table.organizationId, table.number),
+  index("idx_purchase_requests_org_status").on(table.organizationId, table.status),
+  index("idx_purchase_requests_org_project").on(table.organizationId, table.projectId),
+]);
+
+export const purchaseRequestItems = sqliteTable("purchase_request_items", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  requestId: text("request_id").notNull().references(() => purchaseRequests.id),
+  productId: text("product_id").references(() => purchaseProducts.id),
+  position: integer("position").notNull().default(0),
+  description: text("description").notNull(),
+  unit: text("unit").notNull().default("un"),
+  quantity: real("quantity").notNull(),
+  receivedQuantity: real("received_quantity").notNull().default(0),
+  // Custo de referência copiado do produto quando o item entrou: base da comparação.
+  referenceCostCents: integer("reference_cost_cents"),
+}, (table) => [index("idx_purchase_request_items_request").on(table.requestId, table.position)]);
+
+export const purchaseQuotes = sqliteTable("purchase_quotes", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  requestId: text("request_id").notNull().references(() => purchaseRequests.id),
+  supplierId: text("supplier_id").notNull().references(() => suppliers.id),
+  deliveryDays: integer("delivery_days").notNull(),
+  paymentTerms: text("payment_terms").notNull().default(""),
+  paymentDays: integer("payment_days").notNull().default(0),
+  freightCents: integer("freight_cents").notNull().default(0),
+  discountCents: integer("discount_cents").notNull().default(0),
+  validUntil: text("valid_until"),
+  negotiationScore: integer("negotiation_score").notNull().default(3),
+  notes: text("notes").notNull().default(""),
+  createdByName: text("created_by_name").notNull(),
+  ...timestamps,
+}, (table) => [uniqueIndex("uidx_purchase_quotes_request_supplier").on(table.requestId, table.supplierId)]);
+
+export const purchaseQuoteItems = sqliteTable("purchase_quote_items", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  quoteId: text("quote_id").notNull().references(() => purchaseQuotes.id),
+  requestItemId: text("request_item_id").notNull().references(() => purchaseRequestItems.id),
+  unitPriceCents: integer("unit_price_cents").notNull(),
+}, (table) => [uniqueIndex("uidx_purchase_quote_items_quote_item").on(table.quoteId, table.requestItemId)]);
+
+// Linha do tempo do pedido: quem escolheu, comprou, despachou e recebeu, e quando.
+export const purchaseEvents = sqliteTable("purchase_events", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  requestId: text("request_id").notNull().references(() => purchaseRequests.id),
+  kind: text("kind").notNull(),
+  detail: text("detail").notNull().default(""),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [index("idx_purchase_events_request").on(table.requestId, table.createdAt)]);
+
+// ## Referência GOINFRA
+//
+// Tabela de preços da Agência Goiana de Infraestrutura e Transportes. Global, como a
+// SINAPI: o preço oficial é o mesmo para todas as empresas e só o superadministrador
+// importa. Uma tabela ativa por tipo e regime; a anterior sai junto com os itens.
+export const goinfraTabelas = sqliteTable("goinfra_tabelas", {
+  id: text("id").primaryKey(),
+  referencia: text("referencia").notNull(),
+  // obras-civis | rodoviaria
+  tabela: text("tabela").notNull(),
+  // Desonerado | NaoDesonerado
+  regime: text("regime").notNull(),
+  arquivoNome: text("arquivo_nome").notNull(),
+  arquivoSha256: text("arquivo_sha256").notNull(),
+  arquivoBytes: integer("arquivo_bytes").notNull(),
+  aba: text("aba").notNull().default(""),
+  totalItens: integer("total_itens").notNull(),
+  ignoradas: integer("ignoradas").notNull().default(0),
+  importadoPor: text("importado_por").notNull(),
+  importadoEm: integer("importado_em").notNull(),
+}, (t) => [uniqueIndex("uidx_goinfra_tabela_regime").on(t.tabela, t.regime)]);
+
+// Busca automática da GOINFRA: uma linha só, com a última verificação e o lease que impede
+// o agendamento e o botão "Buscar agora" de importarem a mesma tabela ao mesmo tempo.
+export const goinfraSync = sqliteTable("goinfra_sync", {
+  id: integer("id").primaryKey(),
+  lockToken: text("lock_token"),
+  lockedUntil: integer("locked_until").notNull().default(0),
+  lastChecked: integer("last_checked"),
+  lastResultJson: text("last_result_json"),
+  lastError: text("last_error"),
+});
+
+export const goinfraItens = sqliteTable("goinfra_itens", {
+  id: text("id").primaryKey(),
+  tabelaId: text("tabela_id").notNull().references(() => goinfraTabelas.id),
+  codigo: text("codigo").notNull(),
+  descricao: text("descricao").notNull(),
+  unidade: text("unidade").notNull(),
+  custoUnitarioCentavos: integer("custo_unitario_centavos").notNull(),
+}, (t) => [
+  uniqueIndex("uidx_goinfra_itens_tabela_codigo").on(t.tabelaId, t.codigo),
+  index("idx_goinfra_itens_descricao").on(t.tabelaId, t.descricao),
+]);
+
+// ## Estoque
+//
+// O saldo não é guardado: é a soma dos movimentos. Entrada soma, baixa subtrai, e cada
+// movimento diz quem, quando, onde e por quê. Guardar o saldo à parte criaria uma segunda
+// verdade que diverge na primeira gravação concorrente.
+//
+// Local é a obra (`project_id`) ou o depósito central (`project_id` nulo). Recebimento de
+// compra vira entrada sozinho, no mesmo lote que marca o item como recebido.
+export const stockMovements = sqliteTable("stock_movements", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  productId: text("product_id").notNull().references(() => purchaseProducts.id),
+  projectId: text("project_id").references(() => projects.id),
+  // entrada | baixa
+  kind: text("kind").notNull(),
+  // Com sinal: positivo na entrada, negativo na baixa.
+  quantity: real("quantity").notNull(),
+  unitCostCents: integer("unit_cost_cents"),
+  // manual | compra
+  source: text("source").notNull().default("manual"),
+  requestId: text("request_id").references(() => purchaseRequests.id),
+  // Reenviar o mesmo formulário depois de falha de rede não lança o movimento duas vezes.
+  clientKey: text("client_key").notNull(),
+  note: text("note").notNull().default(""),
+  occurredOn: text("occurred_on").notNull(),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_stock_movements_client_key").on(table.organizationId, table.clientKey),
+  index("idx_stock_movements_product").on(table.organizationId, table.productId, table.projectId),
+  index("idx_stock_movements_created").on(table.organizationId, table.createdAt),
+]);
+
+// Estoque mínimo por produto e local ('central' ou o id da obra). Abaixo dele o item
+// entra em "Atenção".
+export const stockMinimums = sqliteTable("stock_minimums", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  productId: text("product_id").notNull().references(() => purchaseProducts.id),
+  location: text("location").notNull(),
+  minimum: real("minimum").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [uniqueIndex("uidx_stock_minimums_product_location").on(table.organizationId, table.productId, table.location)]);
+
+// Lista de preços enviada pela própria loja (planilha). É o que põe item e preço reais de
+// um fornecedor existente no catálogo da empresa. Uma lista vigente por fornecedor: a nova
+// substitui a anterior inteira.
+export const supplierPriceLists = sqliteTable("supplier_price_lists", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  supplierId: text("supplier_id").notNull().references(() => suppliers.id),
+  fileName: text("file_name").notNull(),
+  sha256: text("sha256").notNull(),
+  // Data que a loja deu à lista; preço de lista antiga é sinalizado na busca.
+  validOn: text("valid_on").notNull(),
+  totalItems: integer("total_items").notNull(),
+  ignored: integer("ignored").notNull().default(0),
+  importedByName: text("imported_by_name").notNull(),
+  importedAt: text("imported_at").notNull(),
+}, (table) => [uniqueIndex("uidx_supplier_price_lists_supplier").on(table.organizationId, table.supplierId)]);
+
+export const supplierPriceItems = sqliteTable("supplier_price_items", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  listId: text("list_id").notNull().references(() => supplierPriceLists.id),
+  supplierId: text("supplier_id").notNull().references(() => suppliers.id),
+  code: text("code").notNull().default(""),
+  description: text("description").notNull(),
+  unit: text("unit").notNull(),
+  priceCents: integer("price_cents").notNull(),
+}, (table) => [
+  index("idx_supplier_price_items_org_description").on(table.organizationId, table.description),
+  index("idx_supplier_price_items_list").on(table.listId),
+]);
+
+// ─── Módulos contratados, identidade visual e delegação de cadastro ───
+//
+// Três tabelas novas em vez de colunas em `organizations` e `members`: a leitura delas é
+// tolerante à ausência (banco ainda sem a migração responde como hoje — todos os módulos,
+// marca padrão, ninguém com delegação). Uma coluna nova em `organizations` faria toda
+// requisição autenticada falhar no intervalo entre a publicação e a migração.
+
+// Módulos que o superadministrador liberou para a empresa. Sem linha, tudo liberado —
+// é o comportamento de antes desta tabela existir.
+export const organizationModules = sqliteTable("organization_modules", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id),
+  enabledJson: text("enabled_json").notNull(),
+  revision: integer("revision").notNull().default(1),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+// Identidade visual da empresa: cores já ajustadas para leitura e o logotipo em PNG,
+// JPEG ou WebP (o navegador converte PDF e SVG antes de enviar).
+export const organizationBranding = sqliteTable("organization_branding", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id),
+  menuColor: text("menu_color"),
+  accentColor: text("accent_color"),
+  bandColor: text("band_color"),
+  logoMime: text("logo_mime"),
+  logoBase64: text("logo_base64"),
+  logoVersion: integer("logo_version").notNull().default(0),
+  revision: integer("revision").notNull().default(1),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+// Gestores a quem o contratante entregou a ferramenta de criar login e senha para quem
+// está abaixo do cargo deles.
+export const memberDelegations = sqliteTable("member_delegations", {
+  // Sem chave estrangeira para `members` de propósito: apagar uma conta remove os vínculos
+  // dela, e uma chave aqui faria essa exclusão ser recusada pelo SQLite.
+  memberId: text("member_id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  canCreateAccounts: integer("can_create_accounts", { mode: "boolean" }).notNull().default(false),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+}, (table) => [index("idx_member_delegations_org").on(table.organizationId)]);
+
+// ## Estrutura da obra
+//
+// Etapas e marcos de cada projeto/obra. O avanço físico da etapa é a soma das medições
+// dela; o avanço da obra é a média das etapas ponderada pelo valor previsto (ou pelo
+// peso igual, quando nenhuma etapa tem valor). Nada aqui é digitado como percentual solto.
+export const projectStages = sqliteTable("project_stages", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").notNull().references(() => projects.id),
+  position: integer("position").notNull().default(0),
+  name: text("name").notNull(),
+  // stage | milestone
+  kind: text("kind").notNull().default("stage"),
+  plannedStart: text("planned_start"),
+  plannedEnd: text("planned_end"),
+  plannedCents: integer("planned_cents").notNull().default(0),
+  // Etapa do orçamento que originou esta etapa, quando veio de um orçamento aprovado.
+  budgetItemId: text("budget_item_id"),
+  revision: integer("revision").notNull().default(1),
+  ...timestamps,
+}, (table) => [index("idx_project_stages_org_project").on(table.organizationId, table.projectId, table.position)]);
+
+// Medição: avanço executado de uma etapa numa data. `percent` é o incremento do período;
+// a soma por etapa nunca passa de 100 (conferido no servidor, dentro do INSERT).
+export const projectMeasurements = sqliteTable("project_measurements", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").notNull().references(() => projects.id),
+  stageId: text("stage_id").notNull().references(() => projectStages.id),
+  measuredOn: text("measured_on").notNull(),
+  percent: real("percent").notNull(),
+  note: text("note").notNull().default(""),
+  // Reenvio depois de falha de rede não mede duas vezes.
+  clientKey: text("client_key").notNull(),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("idx_project_measurements_stage").on(table.stageId, table.measuredOn),
+  index("idx_project_measurements_org_project").on(table.organizationId, table.projectId, table.measuredOn),
+  uniqueIndex("uidx_project_measurements_org_key").on(table.organizationId, table.clientKey),
+]);
+
+// Histórico de relacionamento do CRM: cada contato com o cliente fica registrado na
+// oportunidade (ou só no cliente), com quem fez e quando.
+export const crmActivities = sqliteTable("crm_activities", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  opportunityId: text("opportunity_id").references(() => crmOpportunities.id),
+  clientId: text("client_id").references(() => clients.id),
+  // call | meeting | visit | email | whatsapp | note | stage_change
+  kind: text("kind").notNull(),
+  summary: text("summary").notNull(),
+  occurredAt: text("occurred_at").notNull(),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("idx_crm_activities_opportunity").on(table.opportunityId, table.occurredAt),
+  index("idx_crm_activities_org_client").on(table.organizationId, table.clientId, table.occurredAt),
+]);
+// Busca automática no site da GOINFRA: quando foi a última conferência, o que encontrou e
+// a trava que impede duas buscas ao mesmo tempo. Global, como as próprias tabelas.
+export const goinfraBusca = sqliteTable("goinfra_busca", {
+  id: integer("id").primaryKey(),
+  lockToken: text("lock_token"),
+  lockedUntil: integer("locked_until").notNull().default(0),
+  lastCheckedAt: integer("last_checked_at"),
+  lastOrigin: text("last_origin"),
+  lastResult: text("last_result"),
   lastError: text("last_error"),
 });
