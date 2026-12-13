@@ -6,9 +6,11 @@ import {
   jsonBody,
   requireOrganizationContext,
   validationError,
+  requireFerramenta,
 } from "@/lib/server/backend";
 import { worksheetResponse, worksheetSchema, type WorksheetRow } from "@/lib/worksheets";
 import { buildTemplateContent, templateById } from "@/lib/worksheet-templates";
+import { enforceWorksheetValidation } from "@/lib/server/worksheet-validation";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +19,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   return apiRoute(async () => {
     const context = await requireOrganizationContext(request);
+    requireFerramenta(context, "sheets");
     const superAdmin = isPlatformSuperAdmin(context);
     // A planilha restrita só entra na lista de quem tem liberação — ou do superadmin.
     const result = await context.db.prepare(
@@ -42,6 +45,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return apiRoute(async () => {
     const context = await requireOrganizationContext(request);
+    requireFerramenta(context, "sheets");
     const parsed = worksheetSchema.safeParse(await jsonBody(request));
     if (!parsed.success) throw validationError(parsed.error.flatten().fieldErrors);
     const data = parsed.data;
@@ -56,10 +60,11 @@ export async function POST(request: Request) {
       const template = templateById(data.templateId);
       if (!template) throw new ApiError(404, "template_not_found", "Modelo não encontrado.");
       const built = buildTemplateContent(template);
-      content = { cells: built.cells, body: built.body, widths: built.widths, formats: built.formats, bold: built.bold, analysis: built.analysis, recipes: [] };
+      content = { cells: built.cells, body: built.body, widths: built.widths, formats: built.formats, bold: built.bold, analysis: built.analysis, recipes: [], frozenColumns: 0, styles: {}, merges: [], notes: {}, hiddenRows: [], hiddenColumns: [] };
       columns = built.columns;
       rows = built.rows;
     }
+    enforceWorksheetValidation(content);
     const id = crypto.randomUUID();
     const now = Date.now();
     await context.db.batch([

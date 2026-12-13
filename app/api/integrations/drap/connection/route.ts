@@ -1,13 +1,14 @@
 import { z } from "zod";
 
-import { ApiError, apiRoute, auditStatement, jsonBody, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
+import { ApiError, apiRoute, auditStatement, isPlatformSuperAdmin, jsonBody, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
+import { rejectCrossSiteMutation } from "@/lib/server/superadmin";
 import { activationFor } from "@/lib/server/activation";
-import { isDrapConfigured, isDrapTransactionsConfigured, requestDrapApi } from "@/lib/integrations/drap";
+import { fetchDrapActiveModules, isDrapConfigured, isDrapTransactionsConfigured, requestDrapApi } from "@/lib/integrations/drap";
 import { probeDrapResource } from "@/lib/server/drap-resources";
 
 export const dynamic = "force-dynamic";
 
-const connectionSchema = z.object({ externalCompanyId: z.string().trim().min(1).max(160) });
+const connectionSchema = z.object({ externalCompanyId: z.string().trim().min(1).max(160) }).strict();
 
 type ConnectionRow = {
   id: string; external_company_id: string; status: string;
@@ -22,7 +23,7 @@ async function verifyDrapConnection(externalCompanyId: string) {
   } catch {
     return {
       status: "pending",
-      lastError: "Vínculo salvo. Aguardando validação da credencial técnica DRAP para liberar o uso dentro da H.OIKOS.",
+      lastError: "Vínculo salvo. Aguardando validação da credencial técnica DRAP para liberar o uso dentro do DRAP Backoffice.",
     } as const;
   }
 }
@@ -36,6 +37,26 @@ export async function GET(request: Request) {
     const chargesProbe = connection?.status === "active"
       ? await probeDrapResource(connection.external_company_id, "cobrancas")
       : null;
+
+    /**
+     * Emissão de nota entra como CAPACIDADE, junto das outras, e não como uma seção de
+     * plano com marca e preço de outro produto.
+     *
+     * Para quem usa o DRAP Backoffice o motor financeiro é invisível: o plano e o valor são
+     * daqui. O que a tela precisa saber é binário — dá para emitir, ou não dá — e sem
+     * isso a pessoa só descobriria tentando e levando erro, na frente do cliente dela.
+     *
+     * Falha na consulta vira `false`, nunca exceção: o Financeiro inteiro não pode cair
+     * porque o motor não respondeu sobre um recurso que talvez nem seja usado hoje.
+     *
+     * `credencialDesatualizada` sai separado do plano de propósito. Os dois chegam na
+     * tela como "não dá para emitir", e a causa é oposta: um é o plano da empresa, o
+     * outro é a chave guardada aqui, emitida antes de a plataforma passar a pedir esse
+     * acesso. Confundir os dois manda a pessoa pedir ao suporte um módulo que ela já tem.
+     */
+    const modulos = connection?.status === "active"
+      ? await fetchDrapActiveModules(connection.external_company_id).catch(() => ({ ativos: [] as string[] }))
+      : { ativos: [] as string[] };
     return Response.json({
       connection: connection ? {
         id: connection.id,
@@ -46,11 +67,15 @@ export async function GET(request: Request) {
         // Só o fato, nunca o segredo: a tela precisa saber se a empresa avisa quando
         // muda, para oferecer a nova tentativa quando não avisa.
         webhookRegistrado: Boolean(connection.webhook_secret_encrypted),
+        // Não é o plano: é a credencial desta instalação, que não alcança a consulta.
+        // Quem administra a empresa pode renovar sem desfazer a conexão.
+        credencialDesatualizada: "credencialDesatualizada" in modulos && modulos.credencialDesatualizada === true,
       } : null,
       capabilities: {
         summary: isDrapConfigured(),
         transactions: isDrapTransactionsConfigured(),
         charges: chargesProbe?.status === "available",
+        notas: modulos.ativos.includes("emissao-nf"),
       },
     });
   });
@@ -58,6 +83,7 @@ export async function GET(request: Request) {
 
 export async function PUT(request: Request) {
   return apiRoute(async () => {
+    rejectCrossSiteMutation(request);
     const context = await requireOrganizationContext(request, ["owner", "admin"]);
     requireModulePermission(context, "finance", "edit");
     const parsed = connectionSchema.safeParse(await jsonBody(request));
@@ -73,6 +99,14 @@ export async function PUT(request: Request) {
       "SELECT id, external_company_id, status, last_synced_at, last_error, webhook_secret_encrypted FROM integration_connections WHERE organization_id = ?1 AND provider = 'drap' LIMIT 1",
     ).bind(context.organization.id).first<ConnectionRow>();
     const id = existing?.id ?? crypto.randomUUID();
+    // Conhecer um ID Drap não prova posse da empresa nem autoriza usar uma chave do ambiente.
+    // O contratante deve provisionar ou apresentar o código de vínculo emitido pela Drap.
+    if (!isPlatformSuperAdmin(context) && existing?.external_company_id !== externalCompanyId) {
+      throw new ApiError(403, "drap_link_proof_required", "Crie a conta ou utilize o código de vinculação Drap. Um identificador não comprova autorização.");
+    }
+    if (existing && existing.external_company_id !== externalCompanyId) {
+      throw new ApiError(409, "drap_reconnect_required", "Desconecte a empresa anterior antes de estabelecer outro vínculo.");
+    }
     const sameActiveConnection = existing?.external_company_id === externalCompanyId && existing.status === "active";
     const verification = sameActiveConnection
       ? { status: "active" as const, lastError: null }

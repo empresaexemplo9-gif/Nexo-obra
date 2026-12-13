@@ -1,3 +1,4 @@
+import { loginBloqueado, registrarFalhaDeLogin } from "@/lib/server/login-attempts";
 import { z } from "zod";
 
 import { getDatabase } from "@/db";
@@ -40,20 +41,10 @@ export async function POST(request: Request) {
     await ensureLoginAttemptsTable(db);
     const fingerprint = `maintenance:${await loginFingerprint(request)}`;
     const now = Date.now();
-    const attempt = await db.prepare("SELECT failed_count, window_started_at, locked_until FROM superadmin_login_attempts WHERE fingerprint = ?1")
-      .bind(fingerprint).first<{ failed_count: number; window_started_at: number; locked_until: number }>();
-    if (attempt && attempt.locked_until > now) throw new ApiError(429, "maintenance_login_locked", "Muitas tentativas. Aguarde 15 minutos.");
+    if (await loginBloqueado(db, fingerprint, now)) throw new ApiError(429, "maintenance_login_locked", "Muitas tentativas. Aguarde 15 minutos.");
 
     if (!await verifyMaintenanceCredentials(parsed.data.email, parsed.data.password)) {
-      const withinWindow = attempt && now - attempt.window_started_at < WINDOW_MS;
-      const failedCount = withinWindow ? attempt.failed_count + 1 : 1;
-      const lockedUntil = failedCount >= MAX_ATTEMPTS ? now + WINDOW_MS : 0;
-      await db.prepare(
-        `INSERT INTO superadmin_login_attempts (fingerprint, failed_count, window_started_at, locked_until, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(fingerprint) DO UPDATE SET
-         failed_count = excluded.failed_count, window_started_at = excluded.window_started_at,
-         locked_until = excluded.locked_until, updated_at = excluded.updated_at`,
-      ).bind(fingerprint, failedCount, withinWindow ? attempt.window_started_at : now, lockedUntil, now).run();
+      await registrarFalhaDeLogin(db, fingerprint, MAX_ATTEMPTS, WINDOW_MS, now);
       throw new ApiError(401, "invalid_maintenance_credentials", "Usuário ou senha inválidos.");
     }
 

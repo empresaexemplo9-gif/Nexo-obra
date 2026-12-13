@@ -2,14 +2,19 @@
   "name": "nexo-obra",
   "version": "0.1.0",
   "private": true,
+  "overrides": {
+    "exceljs": {
+      "uuid": "11.1.1"
+    }
+  },
   "description": "SaaS de gestão para arquitetura e construção civil",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
     "install:ci": "bash scripts/install-ci.sh",
-    "dev": "bash scripts/sites-env.sh -- next dev",
-    "build": "bash scripts/sites-env.sh -- next build",
+    "dev": "node scripts/copy-vendor-assets.mjs && bash scripts/sites-env.sh -- next dev",
+    "build": "node scripts/copy-vendor-assets.mjs && bash scripts/sites-env.sh -- next build",
     "start": "bash scripts/sites-env.sh -- next start",
     "test": "npm run typecheck && npm run build && node --test tests/*.test.mjs",
     "lint": "bash scripts/sites-env.sh -- eslint . --ignore-pattern dist --ignore-pattern .next",
@@ -19,7 +24,9 @@
     "superadmin:hash": "node scripts/superadmin-hash.mjs",
     "media:key": "node scripts/media-key.mjs",
     "segredos:key": "node scripts/segredos-key.mjs",
-    "homologar:drap": "node scripts/homologar-drap.mjs"
+    "homologar:drap": "node scripts/homologar-drap.mjs",
+    "demo:gerar": "node scripts/gerar-demonstracao.mjs",
+    "vendor": "node scripts/copy-vendor-assets.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -31,13 +38,18 @@
     "clsx": "2.1.1",
     "cmdk": "^1.1.1",
     "date-fns": "^4.4.0",
+    "docx-preview": "^0.4.1",
     "drizzle-orm": "0.45.2",
     "dwg2dxf-converter": "^1.0.4",
+    "dxf-viewer": "^1.0.49",
     "embla-carousel-react": "^8.6.0",
+    "exceljs": "4.4.0",
     "input-otp": "^1.4.2",
     "lucide-react": "^1.31.0",
-    "next": "16.2.6",
+    "next": "16.3.5",
     "next-themes": "^0.4.6",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.3.289",
     "radix-ui": "^1.6.7",
     "react": "19.2.6",
     "react-day-picker": "^10.0.1",
@@ -47,7 +59,9 @@
     "recharts": "^3.8.0",
     "sonner": "^2.0.8",
     "tailwind-merge": "3.6.0",
+    "three": "^0.186.0",
     "vaul": "^1.1.2",
+    "web-ifc": "^0.0.78",
     "zod": "^3.25.76"
   },
   "devDependencies": {
@@ -55,11 +69,12 @@
     "@types/node": "22.19.19",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "@types/three": "^0.186.0",
     "@vitejs/plugin-react": "6.0.2",
     "@vitejs/plugin-rsc": "0.5.26",
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.2.6",
+    "eslint-config-next": "16.3.5",
     "jsdom": "^30.0.1",
     "playwright-core": "^1.63.0",
     "react-server-dom-webpack": "19.2.6",
@@ -68,5 +83,7 @@
     "typescript": "5.9.3",
     "vite": "8.0.13"
   },
-  "type": "module"
+  "type": "module",
+  "license": "UNLICENSED",
+  "author": "DRAP INTELIGENCIA DE MERCADO LTDA (CNPJ 64.759.314/0001-55)"
 }

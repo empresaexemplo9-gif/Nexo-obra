@@ -1,11 +1,13 @@
 import { requireModulePermission, type OrganizationContext } from "@/lib/server/backend";
+import { pendingChatReminders } from "@/lib/server/chat";
+import { faltasDeEstoque } from "@/lib/server/estoque";
 import { usageDayKey, usageDayStart } from "@/lib/server/usage";
 
 // Lembretes do dia. Nada aqui inventa pendência: cada item aponta para um registro real
 // e some sozinho quando o registro deixa de estar pendente. Dispensar vale só para o dia.
 
 export type ReminderSeverity = "atrasado" | "hoje" | "proximo";
-export type ReminderGroup = "cobranca" | "boleto" | "followup" | "tarefa" | "meta";
+export type ReminderGroup = "cobranca" | "boleto" | "followup" | "proposta" | "tarefa" | "meta" | "recado" | "compra" | "entrega" | "estoque";
 
 export type Reminder = {
   key: string;
@@ -55,29 +57,30 @@ const dayLabel = (day: string) => new Date(`${day}T12:00:00.000Z`).toLocaleDateS
 // O realizado de uma meta vem sempre da tabela dona do dado, nunca de um contador à parte.
 async function goalProgress(context: OrganizationContext, goal: GoalRow) {
   const { db, organization } = context;
-  const startMs = usageDayStart(goal.period_start, organization.timezone, Date.parse(`${goal.period_start}T12:00:00.000Z`));
-  const endMs = usageDayStart(goal.period_end, organization.timezone, Date.parse(`${goal.period_end}T12:00:00.000Z`)) + 86_400_000 - 1;
   const owner = goal.owner_member_id;
 
   switch (goal.metric as GoalMetric) {
+    // Todas guardam data como texto (ISO ou CURRENT_TIMESTAMP). Comparar com milissegundos,
+    // como era antes, nunca casava: essas três metas ficavam em zero para sempre.
     case "tasks_done": {
       const row = await db.prepare(
         `SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ?1 AND status = 'done'
-         AND completed_at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR assignee_member_id = ?4)`,
-      ).bind(organization.id, startMs, endMs, owner).first<{ total: number }>();
+         AND substr(completed_at, 1, 10) BETWEEN ?2 AND ?3 AND (?4 IS NULL OR assignee_member_id = ?4)`,
+      ).bind(organization.id, goal.period_start, goal.period_end, owner).first<{ total: number }>();
       return Number(row?.total ?? 0);
     }
     case "clients_new": {
       const row = await db.prepare(
-        "SELECT COUNT(*) AS total FROM clients WHERE organization_id = ?1 AND created_at BETWEEN ?2 AND ?3",
-      ).bind(organization.id, startMs, endMs).first<{ total: number }>();
+        "SELECT COUNT(*) AS total FROM clients WHERE organization_id = ?1 AND substr(created_at, 1, 10) BETWEEN ?2 AND ?3",
+      ).bind(organization.id, goal.period_start, goal.period_end).first<{ total: number }>();
       return Number(row?.total ?? 0);
     }
     case "projects_done": {
+      // O status de obra concluída é 'completed'; 'done' é o das tarefas.
       const row = await db.prepare(
-        `SELECT COUNT(*) AS total FROM projects WHERE organization_id = ?1 AND status = 'done'
-         AND updated_at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR owner_member_id = ?4)`,
-      ).bind(organization.id, startMs, endMs, owner).first<{ total: number }>();
+        `SELECT COUNT(*) AS total FROM projects WHERE organization_id = ?1 AND status = 'completed'
+         AND substr(updated_at, 1, 10) BETWEEN ?2 AND ?3 AND (?4 IS NULL OR owner_member_id = ?4)`,
+      ).bind(organization.id, goal.period_start, goal.period_end, owner).first<{ total: number }>();
       return Number(row?.total ?? 0);
     }
     // As tabelas abaixo guardam data como texto, então a comparação é pelo trecho AAAA-MM-DD.
@@ -170,6 +173,62 @@ export async function dailyReminders(context: OrganizationContext, now = Date.no
     }
   }
 
+  if (may(context, "budgets")) {
+    // Proposta: hora de enviar o que foi agendado, e aviso de que o cliente abriu ou
+    // aceitou. O aviso some quando alguém da equipe abre a proposta na aba Propostas.
+    const horizonEnd = usageDayStart(horizon, organization.timezone, now) + 86_400_000 - 1;
+    // Entre a publicação e a migração aplicada pelo superadmin a tabela ainda não existe.
+    // Sem esta trava, a falta dela derrubava os lembretes inteiros, não só os de proposta.
+    const proposals = await db.prepare(
+      `SELECT pr.id, pr.code, pr.title, pr.status, pr.recipient_name, pr.total_cents, pr.scheduled_at, pr.scheduled_channel,
+         pr.first_viewed_at, pr.last_viewed_at, pr.view_count, pr.accepted_at, pr.accepted_name, pr.notice_ack_at
+       FROM proposals pr
+       WHERE pr.organization_id = ?1 AND (
+         (pr.status = 'scheduled' AND pr.scheduled_at <= ?2)
+         OR (pr.accepted_at IS NOT NULL AND pr.accepted_at > COALESCE(pr.notice_ack_at, 0))
+         OR (pr.status = 'sent' AND pr.first_viewed_at IS NOT NULL AND pr.first_viewed_at > COALESCE(pr.notice_ack_at, 0))
+       )
+       ORDER BY COALESCE(pr.accepted_at, pr.last_viewed_at, pr.scheduled_at) LIMIT 200`,
+    ).bind(organization.id, horizonEnd).all<{
+      id: string; code: string; title: string; status: string; recipient_name: string; total_cents: number;
+      scheduled_at: number | null; scheduled_channel: string | null; first_viewed_at: number | null; last_viewed_at: number | null;
+      view_count: number; accepted_at: number | null; accepted_name: string | null; notice_ack_at: number | null;
+    }>().catch((error: unknown) => {
+      if (/no such table:?\s*proposals/i.test(String(error instanceof Error ? `${error.message} ${String(error.cause ?? "")}` : error))) return { results: [] };
+      throw error;
+    });
+    const clock = (ms: number) => new Date(ms).toLocaleString("pt-BR", { timeZone: organization.timezone, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    for (const proposal of proposals.results) {
+      const who = proposal.recipient_name ? ` · ${proposal.recipient_name}` : "";
+      if (proposal.accepted_at && proposal.accepted_at > (proposal.notice_ack_at ?? 0)) {
+        reminders.push({
+          key: `proposta-aceita:${proposal.id}`, group: "proposta", severity: "hoje",
+          title: `Proposta aceita: ${proposal.code} — ${proposal.title}`,
+          detail: `${money(Number(proposal.total_cents))} · aceita por ${proposal.accepted_name ?? "cliente"} em ${clock(proposal.accepted_at)}`,
+          amountCents: Number(proposal.total_cents), dueDay: usageDayKey(proposal.accepted_at, organization.timezone), module: "proposals", entityId: proposal.id,
+        });
+      } else if (proposal.status === "scheduled" && proposal.scheduled_at) {
+        const due = usageDayKey(proposal.scheduled_at, organization.timezone);
+        const ready = proposal.scheduled_at <= now;
+        reminders.push({
+          key: `proposta-envio:${proposal.id}`, group: "proposta",
+          severity: ready ? (due < today ? "atrasado" : "hoje") : "proximo",
+          title: ready ? `Hora de enviar: ${proposal.code} — ${proposal.title}` : `Envio agendado: ${proposal.code} — ${proposal.title}`,
+          detail: `por ${proposal.scheduled_channel === "whatsapp" ? "WhatsApp" : "e-mail"} · ${clock(proposal.scheduled_at)}${who}`,
+          amountCents: Number(proposal.total_cents), dueDay: due, module: "proposals", entityId: proposal.id,
+        });
+      } else if (proposal.first_viewed_at) {
+        const last = proposal.last_viewed_at ?? proposal.first_viewed_at;
+        reminders.push({
+          key: `proposta-aberta:${proposal.id}`, group: "proposta", severity: "hoje",
+          title: `Cliente abriu a proposta ${proposal.code} — ${proposal.title}`,
+          detail: `${Number(proposal.view_count) > 1 ? `${proposal.view_count} aberturas · última` : "aberta"} em ${clock(last)}${who}`,
+          amountCents: null, dueDay: usageDayKey(last, organization.timezone), module: "proposals", entityId: proposal.id,
+        });
+      }
+    }
+  }
+
   // Tarefa é o único lembrete que todo acesso recebe mesmo sem permissão de módulo:
   // sem leitura em Tarefas, a pessoa ainda é lembrada das que estão atribuídas a ela.
   const horizonMs = usageDayStart(horizon, organization.timezone, now) + 86_400_000 - 1;
@@ -178,18 +237,94 @@ export async function dailyReminders(context: OrganizationContext, now = Date.no
     `SELECT t.id, t.title, t.due_at, t.priority, p.name AS project_name, t.assignee_member_id
      FROM tasks t
      LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
-     WHERE t.organization_id = ?1 AND t.status != 'done' AND t.due_at IS NOT NULL AND t.due_at <= ?2
+     WHERE t.organization_id = ?1 AND t.status != 'done' AND t.due_at IS NOT NULL
+       -- O prazo é gravado pela API como texto ISO; registros antigos guardam milissegundos.
+       -- Comparar texto com número nunca casava no SQLite: a tarefa com prazo sumia dos lembretes.
+       AND (CASE WHEN typeof(t.due_at) IN ('integer', 'real') THEN t.due_at ELSE CAST(strftime('%s', t.due_at) AS INTEGER) * 1000 END) <= ?2
        AND (?3 = 0 OR t.assignee_member_id = ?4)
-     ORDER BY t.due_at LIMIT 200`,
-  ).bind(organization.id, horizonMs, ownOnly ? 1 : 0, context.member.id).all<{ id: string; title: string; due_at: number; priority: string; project_name: string | null; assignee_member_id: string | null }>();
+     ORDER BY CASE WHEN typeof(t.due_at) IN ('integer', 'real') THEN t.due_at ELSE CAST(strftime('%s', t.due_at) AS INTEGER) * 1000 END LIMIT 200`,
+  ).bind(organization.id, horizonMs, ownOnly ? 1 : 0, context.member.id).all<{ id: string; title: string; due_at: number | string; priority: string; project_name: string | null; assignee_member_id: string | null }>();
 
   for (const task of tasks.results) {
-    const due = usageDayKey(Number(task.due_at), organization.timezone);
+    const dueMs = typeof task.due_at === "number" ? task.due_at : Date.parse(task.due_at);
+    if (!Number.isFinite(dueMs)) continue;
+    const due = usageDayKey(dueMs, organization.timezone);
     reminders.push({
       key: `tarefa:${task.id}`, group: "tarefa", severity: severityFor(due, today),
       title: due < today ? `Tarefa vencida: ${task.title}` : `Tarefa com prazo: ${task.title}`,
       detail: `${task.project_name ?? "Sem projeto"} · ${dayLabel(due)}${task.assignee_member_id === context.member.id ? " · atribuída a você" : ""}`,
       amountCents: null, dueDay: due, module: "tasks", entityId: task.id,
+    });
+  }
+
+  // Compras: material que precisa chegar e ainda não foi pedido, e entrega prevista ou
+  // atrasada. Some sozinho quando o pedido sai, chega ou é cancelado.
+  if (may(context, "purchases")) {
+    const pedidos = await db.prepare(
+      `SELECT r.id, r.number, r.title, r.status, r.needed_by, r.expected_delivery_date, p.name AS project_name
+       FROM purchase_requests r
+       LEFT JOIN projects p ON p.id = r.project_id AND p.organization_id = r.organization_id
+       WHERE r.organization_id = ?1 AND (
+         (r.status IN ('a_orcar', 'a_comprar') AND r.needed_by IS NOT NULL AND r.needed_by <= ?2)
+         OR (r.status IN ('comprado', 'em_entrega') AND (r.expected_delivery_date IS NULL OR r.expected_delivery_date <= ?2)))
+       ORDER BY COALESCE(r.expected_delivery_date, r.needed_by) LIMIT 200`,
+    ).bind(organization.id, horizon).all<{ id: string; number: number; title: string; status: string; needed_by: string | null; expected_delivery_date: string | null; project_name: string | null }>();
+    for (const pedido of pedidos.results) {
+      const codigo = `PC-${String(pedido.number).padStart(4, "0")}`;
+      if (pedido.status === "a_orcar" || pedido.status === "a_comprar") {
+        reminders.push({
+          key: `compra:${pedido.id}`, group: "compra", severity: severityFor(pedido.needed_by, today),
+          title: `${pedido.status === "a_orcar" ? "Cotar e comprar" : "Fazer o pedido"}: ${pedido.title}`,
+          detail: `${codigo} · ${pedido.project_name ?? "Sem obra"} · necessário em ${dayLabel(pedido.needed_by!)}`,
+          amountCents: null, dueDay: pedido.needed_by, module: "purchases", entityId: pedido.id,
+        });
+      } else if (!pedido.expected_delivery_date) {
+        // Comprado sem data de chegada: ninguém sabe quando o material vem. Atenção já.
+        reminders.push({
+          key: `entrega:${pedido.id}`, group: "entrega", severity: "hoje",
+          title: `Entrega sem previsão: ${pedido.title}`,
+          detail: `${codigo} · ${pedido.project_name ?? "Sem obra"} · peça a data ao fornecedor ou veja outros fornecedores`,
+          amountCents: null, dueDay: today, module: "purchases", entityId: pedido.id,
+        });
+      } else {
+        const due = pedido.expected_delivery_date!;
+        reminders.push({
+          key: `entrega:${pedido.id}`, group: "entrega", severity: severityFor(due, today),
+          title: due < today ? `Entrega atrasada: ${pedido.title}` : `Entrega prevista: ${pedido.title}`,
+          detail: `${codigo} · ${pedido.project_name ?? "Sem obra"} · previsão ${dayLabel(due)}`,
+          amountCents: null, dueDay: due, module: "purchases", entityId: pedido.id,
+        });
+      }
+    }
+  }
+
+  if (may(context, "purchases")) {
+    const faltas = await faltasDeEstoque(context);
+    if (faltas.length) {
+      const nomes = await db.prepare("SELECT id, name, unit FROM purchase_products WHERE organization_id = ?1").bind(organization.id).all<{ id: string; name: string; unit: string }>();
+      const obras = await db.prepare("SELECT id, name FROM projects WHERE organization_id = ?1").bind(organization.id).all<{ id: string; name: string }>();
+      for (const falta of faltas) {
+        const produto = nomes.results.find((p) => p.id === falta.productId);
+        if (!produto) continue;
+        const local = falta.location === "central" ? "Depósito central" : obras.results.find((o) => o.id === falta.location)?.name ?? "Obra";
+        const fmt = (n: number) => n.toLocaleString("pt-BR", { maximumFractionDigits: 3 });
+        reminders.push({
+          key: `estoque:${falta.productId}:${falta.location}`, group: "estoque", severity: falta.balance <= 0 ? "atrasado" : "hoje",
+          title: `${falta.balance <= 0 ? "Em falta" : "Abaixo do mínimo"}: ${produto.name}`,
+          detail: `${local} · saldo ${fmt(falta.balance)} ${produto.unit} de mínimo ${fmt(falta.minimum)}`,
+          amountCents: null, dueDay: today, module: "purchases", entityId: falta.productId,
+        });
+      }
+    }
+  }
+
+  // Recado com data, criado na Comunicação para esta pessoa ou para todos da conversa.
+  for (const item of await pendingChatReminders(context, horizon)) {
+    reminders.push({
+      key: `recado:${item.id}`, group: "recado", severity: severityFor(item.due_day, today),
+      title: item.text,
+      detail: `${item.created_by_name} · ${item.kind === "canal" ? `canal ${item.channel_name ?? ""}` : "conversa direta"}${item.target_member_id ? "" : " · para todos"} · ${dayLabel(item.due_day)}`,
+      amountCents: null, dueDay: item.due_day, module: "comunicacao", entityId: item.channel_id,
     });
   }
 

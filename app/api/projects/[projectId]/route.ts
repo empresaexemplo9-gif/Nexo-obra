@@ -6,6 +6,7 @@ import {
   auditStatement,
   ensureFound,
   jsonBody,
+  requireFerramenta,
   requireModulePermission,
   requireOrganizationContext,
   validationError,
@@ -87,7 +88,11 @@ export async function PATCH(request: Request, route: RouteContext) {
     if (data.clientId !== undefined) add("client_id", data.clientId);
     if (data.code !== undefined) add("code", data.code);
     if (data.name !== undefined) add("name", data.name);
-    if (data.kind !== undefined) { add("kind", data.kind); add("type", data.kind); }
+    if (data.kind !== undefined) {
+      // Trocar o tipo é cadastrar no outro item do menu; editar sem trocar segue livre.
+      if (data.kind !== current.kind) requireFerramenta(context, data.kind === "work" ? "works" : "projects");
+      add("kind", data.kind); add("type", data.kind);
+    }
     if (data.status !== undefined) add("status", data.status);
     if (data.phase !== undefined) { add("phase", data.phase); add("stage", data.phase); }
     if (data.progressPercent !== undefined) { add("progress_percent", data.progressPercent); add("progress", data.progressPercent); }
@@ -103,11 +108,16 @@ export async function PATCH(request: Request, route: RouteContext) {
     const idPosition = values.length + 1;
     const orgPosition = values.length + 2;
 
-    await context.db.batch([
-      context.db.prepare(`UPDATE projects SET ${columns.join(", ")} WHERE id = ?${idPosition} AND organization_id = ?${orgPosition}`)
-        .bind(...values, projectId, context.organization.id),
-      auditStatement(context, "project.updated", "project", projectId, { fields: Object.keys(data) }),
-    ]);
+    try {
+      await context.db.batch([
+        context.db.prepare(`UPDATE projects SET ${columns.join(", ")} WHERE id = ?${idPosition} AND organization_id = ?${orgPosition}`)
+          .bind(...values, projectId, context.organization.id),
+        auditStatement(context, "project.updated", "project", projectId, { fields: Object.keys(data) }),
+      ]);
+    } catch (error) {
+      if (String(error).includes("UNIQUE constraint")) throw new ApiError(409, "project_code_conflict", "Este código de projeto já está em uso.");
+      throw error;
+    }
 
     const project = ensureFound(
       await context.db.prepare(`${projectSelect} WHERE p.id = ?1 AND p.organization_id = ?2`)
@@ -139,11 +149,20 @@ export async function DELETE(request: Request, route: RouteContext) {
     if ((linked?.total ?? 0) > 0) {
       throw new ApiError(409, "project_in_use", "Este projeto possui tarefas, arquivos, orçamentos ou diários vinculados.");
     }
-    await context.db.batch([
-      context.db.prepare("DELETE FROM projects WHERE id = ?1 AND organization_id = ?2")
-        .bind(projectId, context.organization.id),
-      auditStatement(context, "project.deleted", "project", projectId),
-    ]);
+    try {
+      await context.db.batch([
+        context.db.prepare("DELETE FROM projects WHERE id = ?1 AND organization_id = ?2")
+          .bind(projectId, context.organization.id),
+        auditStatement(context, "project.deleted", "project", projectId),
+      ]);
+    } catch (error) {
+      // Oportunidade ganha, portal do cliente, horas, cobranças, notas e desenhos também
+      // apontam para a obra. A lista acima não cobre todos; o banco cobre.
+      if (String(error).includes("FOREIGN KEY constraint")) {
+        throw new ApiError(409, "project_in_use", "Este projeto tem registros vinculados (CRM, propostas, portal, horas, cobranças, notas ou desenhos) e não pode ser excluído. Arquive-o.");
+      }
+      throw error;
+    }
     return new Response(null, { status: 204 });
   });
 }

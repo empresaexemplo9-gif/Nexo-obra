@@ -1,8 +1,12 @@
 import { runtimeEnv as platformEnv } from "@/lib/server/runtime";
 
+import { loginBloqueado, registrarFalhaDeLogin } from "@/lib/server/login-attempts";
 import { ApiError } from "@/lib/server/api-error";
+import { getDatabase } from "@/db";
+import { ensureLoginAttemptsTable } from "@/lib/server/migrations";
 
 type SuperAdminRuntimeEnv = {
+  LINK_ACESSO_CHAVE?: string;
   SUPERADMIN_EMAIL?: string;
   SUPERADMIN_PASSWORD_HASH?: string;
   SUPERADMIN_SESSION_SECRET?: string;
@@ -24,6 +28,67 @@ const encoder = new TextEncoder();
 
 function runtimeEnv() {
   return platformEnv() as unknown as SuperAdminRuntimeEnv;
+}
+
+// ---------------------------------------------------------------------------
+// Link de acesso
+// ---------------------------------------------------------------------------
+//
+// Temporário: `LINK_ACESSO_CHAVE` guarda uma chave longa e aleatória. Quem abre
+// /acesso/<chave> recebe uma sessão de superadministrador, sem senha; o endereço comum
+// continua pedindo login. A sessão é assinada com a própria chave, então trocar a chave
+// derruba o link antigo e todas as sessões abertas por ele. Sem a variável, não há link.
+
+const LINK_SESSION_COOKIE = "__Host-nexo-link";
+const LINK_ACCESS_EMAIL = "link-de-acesso@hoikos.app";
+const LINK_KEY_MIN_LENGTH = 32;
+
+function linkAccessKey() {
+  const key = runtimeEnv().LINK_ACESSO_CHAVE?.trim();
+  return key && key.length >= LINK_KEY_MIN_LENGTH ? key : null;
+}
+
+function linkAccessEmail() {
+  return runtimeEnv().SUPERADMIN_EMAIL?.trim() || LINK_ACCESS_EMAIL;
+}
+
+/** A chave do link confere? Comparação em tempo constante; sem chave configurada, nunca. */
+export async function linkAccessKeyMatches(candidate: string) {
+  const key = linkAccessKey();
+  if (!key) return false;
+  const [actual, expected] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(candidate)),
+    crypto.subtle.digest("SHA-256", encoder.encode(key)),
+  ]);
+  return constantTimeEqual(new Uint8Array(actual), new Uint8Array(expected));
+}
+
+export async function createLinkAccessCookie() {
+  const key = linkAccessKey();
+  if (!key) throw new ApiError(404, "link_access_disabled", "Link de acesso indisponível.");
+  const expiresAt = Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS;
+  const payload = toBase64Url(encoder.encode(JSON.stringify({ scope: "link", exp: expiresAt })));
+  const signature = await sign(payload, `link-acesso:${key}`);
+  return `${LINK_SESSION_COOKIE}=${payload}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DURATION_SECONDS}`;
+}
+
+export function clearLinkAccessCookie() {
+  return `${LINK_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+async function readLinkAccessSession(request: Request) {
+  const key = linkAccessKey();
+  const token = key ? readCookie(request, LINK_SESSION_COOKIE) : null;
+  if (!key || !token) return null;
+  const [payload, signature, ...extra] = token.split(".");
+  if (!payload || !signature || extra.length || !await verifySignature(payload, signature, `link-acesso:${key}`)) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(payload))) as { scope?: unknown; exp?: unknown };
+    if (parsed.scope !== "link" || typeof parsed.exp !== "number" || parsed.exp <= Math.floor(Date.now() / 1000)) return null;
+    return { email: linkAccessEmail(), expiresAt: parsed.exp };
+  } catch {
+    return null;
+  }
 }
 
 function requiredConfig() {
@@ -133,6 +198,8 @@ async function readSession(request: Request, config: { email: string; sessionSec
 }
 
 export async function requireSuperAdmin(request: Request) {
+  const linkSession = await readLinkAccessSession(request);
+  if (linkSession) return linkSession;
   const config = requiredConfig();
   if (!readCookie(request, SESSION_COOKIE)) {
     throw new ApiError(401, "superadmin_sign_in_required", "Entre como superadministrador.");
@@ -145,6 +212,10 @@ export async function requireSuperAdmin(request: Request) {
 // Leitura silenciosa usada pela resolução de identidade: sem sessão válida, o pedido
 // segue como um acesso comum da empresa.
 export async function readSuperAdminIdentity(request: Request) {
+  const linkSession = await readLinkAccessSession(request);
+  if (linkSession) {
+    return { id: SUPERADMIN_USER_ID, displayName: SUPERADMIN_DISPLAY_NAME, scope: "superadmin" as const, ...linkSession };
+  }
   let config;
   try { config = requiredConfig(); } catch { return null; }
   const session = await readSession(request, config);
@@ -158,16 +229,55 @@ export async function readSuperAdminIdentity(request: Request) {
   };
 }
 
+/** O e-mail é o do superadministrador configurado? Sem configuração, ninguém é. */
+export async function isSuperAdminEmail(email: string) {
+  const configured = runtimeEnv().SUPERADMIN_EMAIL;
+  return configured ? emailMatches(email, configured) : false;
+}
+
+const SUPERADMIN_WINDOW_MS = 15 * 60 * 1000;
+const SUPERADMIN_MAX_ATTEMPTS = 5;
+
+/**
+ * Entrada do superadministrador, com bloqueio de 15 minutos após cinco erros pela mesma
+ * origem. É chamada pelo login único: quem digita as credenciais da plataforma vai para o
+ * painel, sem uma segunda tela só para isso.
+ */
+export async function signInSuperAdmin(request: Request, email: string, password: string) {
+  const db = getDatabase();
+  await ensureLoginAttemptsTable(db);
+  const fingerprint = await loginFingerprint(request);
+  const now = Date.now();
+  if (await loginBloqueado(db, fingerprint, now)) {
+    throw new ApiError(429, "superadmin_login_locked", "Muitas tentativas. Aguarde 15 minutos e tente novamente.");
+  }
+  if (!await verifySuperAdminCredentials(email, password)) {
+    await registrarFalhaDeLogin(db, fingerprint, SUPERADMIN_MAX_ATTEMPTS, SUPERADMIN_WINDOW_MS, now);
+    throw new ApiError(401, "invalid_superadmin_credentials", "Usuário ou senha inválidos.");
+  }
+  await db.prepare("DELETE FROM superadmin_login_attempts WHERE fingerprint = ?1").bind(fingerprint).run();
+  return createSuperAdminSessionCookie();
+}
+
+/** O mesmo e-mail pode ter conta de empresa. Entrando nela, a tentativa não conta como erro. */
+export async function clearSuperAdminFailures(request: Request) {
+  const db = getDatabase();
+  await ensureLoginAttemptsTable(db);
+  await db.prepare("DELETE FROM superadmin_login_attempts WHERE fingerprint = ?1").bind(await loginFingerprint(request)).run();
+}
+
 export function rejectCrossSiteMutation(request: Request) {
-  if (request.headers.get("sec-fetch-site") === "cross-site") {
-    throw new ApiError(403, "cross_site_request", "A solicitação administrativa foi bloqueada.");
+  const origin = request.headers.get("origin");
+  if (request.headers.get("sec-fetch-site") === "cross-site" || (origin !== null && origin !== new URL(request.url).origin)) {
+    throw new ApiError(403, "cross_site_request", "Solicitação vinda de outro site bloqueada.");
   }
 }
 
 export async function loginFingerprint(request: Request) {
   const ip = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0] ?? "unknown";
-  const agent = request.headers.get("user-agent") ?? "unknown";
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(`${ip.trim()}|${agent.slice(0, 180)}`));
+  // Só o endereço. O navegador (User-Agent) fazia parte da chave, e bastava trocá-lo a
+  // cada tentativa para nunca ser bloqueado.
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(ip.trim()));
   return toBase64Url(new Uint8Array(digest));
 }
 

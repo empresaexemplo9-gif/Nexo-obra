@@ -71,6 +71,17 @@ async function abrir(session, extra) {
   }
   return calls;
 }
+// Sem sessão a primeira tela é a página do visitante; o formulário abre pelo "Entrar" dela.
+async function abrirEntrada(session, extra) {
+  const calls = await abrir(session, extra);
+  const entrar = findByText(container, /^Entrar$/, "button");
+  assert.ok(entrar, "a página do visitante oferece Entrar");
+  await act(async () => entrar.click());
+  for (let ciclo = 0; ciclo < 5; ciclo += 1) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  }
+  return calls;
+}
 const menu = () => [...container.querySelectorAll('[data-sidebar="menu-button"], nav a, nav button')]
   .map((node) => (node.textContent ?? "").replace(/\s+/g, " ").trim()).filter(Boolean);
 
@@ -109,16 +120,16 @@ test("visão geral prioriza tarefas vencidas e mostra projetos persistidos", asy
     ] },
   });
   assert.match(textOf(container), /Prazos que precisam de atenção/);
-  const rows = [...container.querySelectorAll(".hoikos-task-row")];
+  const rows = [...container.querySelectorAll(".drap-task-row")];
   assert.equal(rows.length, 2);
   assert.match(textOf(rows[0]), /Entrega vencida/);
   assert.ok(container.querySelector('a[href="/projetos/p1"]'));
-  assert.equal(container.querySelector(".hoikos-start"), null);
+  assert.equal(container.querySelector(".drap-start"), null);
 });
 
 test("primeiros passos respeitam acesso somente leitura", async () => {
   await abrir(sessionFor("partner"));
-  const overview = container.querySelector(".hoikos-overview");
+  const overview = container.querySelector(".drap-overview");
   assert.ok(overview);
   assert.equal(findByText(overview, /Novo projeto|Criar projeto|Cadastrar cliente/, "button"), null);
   assert.ok(findByText(overview, "Ver lembretes", "button"));
@@ -139,6 +150,24 @@ test("o colaborador não vê Financeiro, Clientes nem Equipe no menu", async () 
   assert.doesNotMatch(itens, /Financeiro/, "não vê dinheiro");
   assert.doesNotMatch(itens, /Clientes/);
   assert.doesNotMatch(itens, /Equipe/);
+});
+
+test("o menu mostra só os itens que o superadmin liberou para a empresa, até para o contratante", async () => {
+  const organizacao = { id: "org", name: "Escritório Exemplo", slug: "escritorio", timezone: "America/Sao_Paulo", enabledTools: ["tasks", "comunicacao", "budgets"] };
+  const calls = await abrir(sessionFor("owner", { organization: organizacao }), { "/api/conversas": { channels: [], unreadTotal: 0 } });
+  const itens = menu().join(" | ");
+  for (const ligado of ["Tarefas", "Comunicação", "Orçamentos"]) assert.match(itens, new RegExp(ligado), `${ligado} foi liberado`);
+  for (const desligado of ["Visão geral", "Projetos", "Obras", "Financeiro", "Equipe", "Lembretes", "Editor CAD", "Identidade visual"]) {
+    assert.doesNotMatch(itens, new RegExp(desligado), `${desligado} não foi contratado`);
+  }
+  assert.equal(calls.some((call) => call.path.startsWith("/api/reminders")), false, "lembretes desligados não são consultados");
+});
+
+test("o superadmin enxerga o menu inteiro mesmo com itens desligados na empresa", async () => {
+  const organizacao = { id: "org", name: "Escritório Exemplo", slug: "escritorio", timezone: "America/Sao_Paulo", enabledTools: ["tasks"] };
+  await abrir(sessionFor("superadmin", { authMethod: "superadmin", organization: organizacao }), { "/api/conversas": { channels: [], unreadTotal: 0 } });
+  const itens = menu().join(" | ");
+  for (const item of ["Visão geral", "Projetos", "Financeiro", "Equipe"]) assert.match(itens, new RegExp(item));
 });
 
 test("o parceiro entra em leitura: sem botão de criar", async () => {
@@ -192,7 +221,7 @@ test("plataforma sem empresa manda para o painel em vez de mostrar tela vazia", 
 });
 
 test("a tela de acesso mostra o que falta na instalação, em vez de deixar o botão falhar", async () => {
-  await abrir({ authenticated: false, needsOrganization: false, organizations: [] }, {
+  await abrirEntrada({ authenticated: false, needsOrganization: false, organizations: [] }, {
     "/api/health": { pronto: false, banco: "nao_configurado", sessao: "ok", superadmin: "ok", armazenamento: "nao_configurado" },
   });
   const texto = textOf(container);
@@ -200,19 +229,31 @@ test("a tela de acesso mostra o que falta na instalação, em vez de deixar o bo
   assert.match(texto, /Banco de dados não configurado/);
   assert.match(texto, /Armazenamento de arquivos não configurado/);
   assert.doesNotMatch(texto, /SESSION_SECRET/, "área saudável não vira ruído");
-  await abrir({ authenticated: false, needsOrganization: false, organizations: [] }, {
+  await abrirEntrada({ authenticated: false, needsOrganization: false, organizations: [] }, {
     "/api/health": { pronto: false, banco: "falta_migrar", sessao: "ok", superadmin: "ok", armazenamento: "ok",
       migracoes: { aplicadas: 0, pendentes: 16 } },
   });
   assert.match(textOf(container), /sem as tabelas.*Atualizar banco de dados/s);
-  await abrir({ authenticated: false, needsOrganization: false, organizations: [] }, {
+  await abrirEntrada({ authenticated: false, needsOrganization: false, organizations: [] }, {
     "/api/health": { pronto: true, banco: "ok", sessao: "ok", superadmin: "ok", armazenamento: "ok" },
   });
   assert.doesNotMatch(textOf(container), /Instalação incompleta/);
 });
 
+test("visitante sem conta vê a página de apresentação, com teste e reunião a um clique", async () => {
+  const calls = await abrir({ authenticated: false, needsOrganization: false, organizations: [] });
+  const texto = textOf(container);
+  assert.equal(container.querySelector("#account-email"), null, "o formulário de entrada não é a primeira tela");
+  assert.match(texto, /Testar com dados de exemplo/);
+  const links = [...container.querySelectorAll("a")].map((node) => node.getAttribute("href"));
+  for (const destino of ["/demonstracao", "/demonstracao?module=studio", "/demonstracao?module=layout", "/agendar"]) {
+    assert.ok(links.includes(destino), `leva a ${destino}`);
+  }
+  assert.deepEqual([...new Set(calls.map((call) => call.path))], ["/api/session"], "a página do visitante não consulta dado de empresa");
+});
+
 test("sem sessão, a tela pede e-mail e senha e não vaza nada da empresa", async () => {
-  await abrir({ authenticated: false, needsOrganization: false, organizations: [] }, {
+  await abrirEntrada({ authenticated: false, needsOrganization: false, organizations: [] }, {
     "/api/health": { pronto: true, banco: "ok", sessao: "ok", superadmin: "ok", armazenamento: "ok" },
   });
   const texto = textOf(container);
@@ -220,7 +261,8 @@ test("sem sessão, a tela pede e-mail e senha e não vaza nada da empresa", asyn
   assert.ok(container.querySelector("#account-email"), "pede o e-mail da conta");
   assert.ok(container.querySelector("#account-password"), "pede a senha da conta");
   assert.doesNotMatch(texto, /ChatGPT/, "nada do produto depende de conta de terceiro");
-  assert.ok(container.querySelector("#initial-superadmin-email"));
+  assert.equal(container.querySelector("#initial-superadmin-email"), null, "um só lugar para entrar");
+  assert.doesNotMatch(texto, /Entrar como superadmin|Escolha o tipo de acesso/);
 });
 
 test("os termos pendentes bloqueiam o produto até o aceite", async () => {
@@ -247,4 +289,24 @@ test("sem projeto, a aba Tarefa explica o motivo e oferece o caminho", async () 
     "não mostra um select sem nenhuma opção");
   assert.equal(dialogo().querySelector('button[type="submit"]'), null,
     "nem um botão de salvar que não salva");
+});
+
+test("login vencido com a tela aberta volta para a entrada com aviso, em vez de botões mudos", async () => {
+  let vencida = false;
+  await abrir(sessionFor("owner"), {
+    "/api/session": () => vencida ? { authenticated: false, needsOrganization: false, organizations: [] } : sessionFor("owner"),
+    "/api/usage": () => ({ __status: vencida ? 401 : 200, error: "Entre com sua conta para acessar os dados da empresa." }),
+  });
+  assert.ok(menu().length, "a área de trabalho abriu com a sessão válida");
+  vencida = true;
+  await act(async () => { document.dispatchEvent(new dom.window.Event("visibilitychange")); });
+  for (let ciclo = 0; ciclo < 5; ciclo += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  assert.match(textOf(container), /Sua sessão terminou/);
+  assert.ok(container.querySelector('input[type="password"]'), "a entrada pede a senha de novo");
+});
+
+test("401 isolado não derruba quem ainda tem sessão válida", async () => {
+  await abrir(sessionFor("owner"), { "/api/usage": { __status: 401, error: "Entre com sua conta." } });
+  assert.doesNotMatch(textOf(container), /Sua sessão terminou/);
+  assert.ok(menu().length);
 });

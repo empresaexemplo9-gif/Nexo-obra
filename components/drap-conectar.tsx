@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-// Conectar esta empresa à Drap sem sair da H.OIKOS.
+// Conectar esta empresa à Drap sem sair do DRAP Backoffice.
 //
 // Dois caminhos, e a diferença é quem consente:
 //
@@ -81,37 +81,58 @@ export function DrapConectar({ onConectado }: { onConectado: () => void }) {
 
   return (
     <form onSubmit={conectar} className="space-y-3">
-      <div className="grid grid-cols-2 gap-2">
-        <Button type="button" variant={modo === "provisionar" ? "default" : "outline"} size="sm" onClick={() => { setModo("provisionar"); setErro(""); }}>
-          <Building2 />Criar empresa
-        </Button>
-        <Button type="button" variant={modo === "vincular" ? "default" : "outline"} size="sm" onClick={() => { setModo("vincular"); setErro(""); }}>
-          <Link2 />Já uso a Drap
-        </Button>
-      </div>
+      {/*
+        Os dois caminhos não têm o mesmo peso, e a tela não pode fingir que têm.
+
+        Quase todo mundo que chega aqui não tem conta na Drap e nem precisa saber que ela
+        existe: cria a empresa e segue. Oferecer as duas opções lado a lado, do mesmo
+        tamanho, obrigava a pessoa a decidir entre uma coisa que ela quer e outra que ela
+        nunca ouviu falar — e a dúvida sozinha já custa mais do que a opção vale.
+
+        Então o caminho comum é o formulário, direto, sem escolha nenhuma. O outro fica um
+        link de texto, achável por quem foi procurar.
+      */}
+      {modo === "vincular" ? (
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm font-medium">Vincular empresa que já existe</p>
+          <Button type="button" variant="ghost" size="sm" onClick={() => { setModo("provisionar"); setErro(""); }}>
+            Voltar
+          </Button>
+        </div>
+      ) : null}
 
       {modo === "provisionar" ? (
         <label className="block text-sm">
           <span className="mb-1.5 block font-medium">CNPJ ou CPF da empresa</span>
           <Input name="documento" inputMode="numeric" placeholder="00000000000000" required />
-          <span className="mt-1.5 block text-xs text-hoikos-500">É o documento que impede empresa duplicada na Drap.</span>
+          <span className="mt-1.5 block text-xs text-drap-500">É o documento que impede empresa duplicada na Drap.</span>
         </label>
       ) : (
         <label className="block text-sm">
           <span className="mb-1.5 block font-medium">Código de vínculo</span>
           <Input name="codigo" autoCapitalize="characters" placeholder="K7M2P9QR" required />
-          <span className="mt-1.5 block text-xs text-hoikos-500">
+          <span className="mt-1.5 block text-xs text-drap-500">
             O administrador da empresa gera em Configurações → Integrações, na Drap. Vale uma vez, por 15 minutos.
           </span>
         </label>
       )}
 
-      {erro ? <p role="alert" className="text-sm text-hoikos-700">{erro}</p> : null}
+      {erro ? <p role="alert" className="text-sm text-drap-700">{erro}</p> : null}
 
       <Button type="submit" disabled={enviando} className="w-full">
         {enviando ? <LoaderCircle className="animate-spin" /> : null}
-        {modo === "provisionar" ? "Criar e conectar" : "Vincular empresa"}
+        {modo === "provisionar" ? <><Building2 />Criar e conectar</> : <><Link2 />Vincular empresa</>}
       </Button>
+
+      {modo === "provisionar" ? (
+        <button
+          type="button"
+          onClick={() => { setModo("vincular"); setErro(""); }}
+          className="block w-full text-center text-xs text-drap-500 underline underline-offset-2 hover:text-drap-700"
+        >
+          Já tenho uma conta para vincular
+        </button>
+      ) : null}
     </form>
   );
 }

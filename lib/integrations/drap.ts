@@ -43,6 +43,7 @@ type DrapTenantConfig = {
 type DrapRuntimeEnv = {
   DRAP_API_URL?: string;
   DRAP_API_TOKEN?: string;
+  DRAP_LEGACY_COMPANY_ID?: string;
   DRAP_API_KEY_HEADER?: string;
   DRAP_PARTNER_TOKEN?: string;
   DRAP_SUMMARY_PATH?: string;
@@ -94,7 +95,7 @@ async function apiTokenFor(externalCompanyId: string) {
 
   const doAmbiente = tenantIds.length > 0
     ? tenants[externalCompanyId]?.apiToken
-    : config.DRAP_API_TOKEN;
+    : config.DRAP_LEGACY_COMPANY_ID === externalCompanyId ? config.DRAP_API_TOKEN : undefined;
   if (doAmbiente) return doAmbiente;
 
   const { tokenGuardado } = await import("@/lib/server/drap-credenciais");
@@ -149,14 +150,12 @@ export function isDrapConfigured() {
   return Boolean(config.DRAP_API_URL && (config.DRAP_API_TOKEN || hasTenantToken || temParceiro));
 }
 
-export function isDrapTransactionsConfigured() {
-  return isDrapConfigured();
+/** Diagnóstico sem expor credencial e sem realizar requisição externa. */
+export async function hasDrapTenantCredential(externalCompanyId: string) {
+  try { return Boolean(await apiTokenFor(externalCompanyId)); } catch { return false; }
 }
 
-/** A rota de cobrança existe na Drap desde `/api/v1/cobrancas`, então a
- *  capacidade deixa de depender de `DRAP_CHARGES_PATH` estar configurado —
- *  a variável segue aceita pra apontar outro caminho em homologação. */
-export function isDrapChargesConfigured() {
+export function isDrapTransactionsConfigured() {
   return isDrapConfigured();
 }
 
@@ -463,8 +462,11 @@ async function fetchDrapResumo(externalCompanyId: string): Promise<FinancialSumm
 async function somarResumoPelosLancamentos(externalCompanyId: string): Promise<FinancialSummary> {
   const transactions = await fetchDrapTransactions(externalCompanyId);
   const today = new Date();
-  const todayKey = today.toISOString().slice(0, 10);
-  const thirtyDays = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // "Hoje" no calendário do Brasil. Em UTC, depois das 21h de Brasília o dia já virou e o
+  // que vence hoje era contado como vencido.
+  const diaNoBrasil = (instante: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(instante);
+  const todayKey = diaNoBrasil(today);
+  const thirtyDays = diaNoBrasil(new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000));
 
   let currentBalance = 0;
   let receivables = 0;
@@ -500,65 +502,47 @@ async function somarResumoPelosLancamentos(externalCompanyId: string): Promise<F
   } satisfies FinancialSummary;
 }
 
-export async function createDrapCharge(input: {
-  externalCompanyId: string;
-  externalCustomerId: string;
-  costCenterId: string;
-  description: string;
-  amountCents: number;
-  dueDate: string;
-  idempotencyKey: string;
-  reminders: { daysBefore: number; onDueDate: boolean; overdueIntervalDays: number };
-}) {
-  const config = runtimeEnv();
-  if (!isDrapChargesConfigured()) throw new Error("DRAP charges are not configured");
+// ─────────────── Cobrança ───────────────
+//
+// Contrato real de `/api/v1/cobrancas` (PR #9, HOMOLOGACAO-DRAP.md). O formato remoto
+// para aqui: a rota fala de centavos, obra e cliente; nunca de `parceiro_id` ou `valor`.
 
-  const headers = await requestHeaders(input.externalCompanyId);
-  // Sem esta chave, um timeout depois de a Drap aceitar deixa a H.OIKOS sem
-  // resposta e o cliente com boleto emitido — e a retentativa manda o segundo.
-  headers.set("Idempotency-Key", input.idempotencyKey);
+/** Corpo da cobrança. A Drap trabalha em reais; a conversão de centavos acontece só aqui.
+ *  Centro de custo e política de lembretes não existem na cobrança dela e não entram. */
+export function corpoDaCobranca(input: { externalCustomerId: string; description: string; amountCents: number; dueDate: string }) {
+  return {
+    // O cliente é um parceiro da empresa na Drap, que exige CNPJ/CPF nele — sem documento
+    // o Asaas recusa e a Drap devolve 422 dizendo qual parceiro completar.
+    parceiro_id: input.externalCustomerId,
+    descricao: input.description,
+    valor: input.amountCents / 100,
+    vencimento: input.dueDate,
+    // Deixa o pagador escolher entre PIX, boleto e cartão.
+    forma: "UNDEFINED",
+  };
+}
 
-  const response = await fetch(drapUrl(config.DRAP_CHARGES_PATH ?? "/api/v1/cobrancas"), {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      // O cliente é um parceiro da empresa no cadastro da Drap. Ela exige
-      // CNPJ/CPF nele — sem documento o Asaas recusa, e a Drap devolve 422
-      // dizendo qual parceiro completar.
-      parceiro_id: input.externalCustomerId,
-      descricao: input.description,
-      // A Drap trabalha o valor em reais; aqui ele vive em centavos. A
-      // conversão acontece só nesta borda.
-      valor: input.amountCents / 100,
-      vencimento: input.dueDate,
-      // Deixa o pagador escolher entre PIX, boleto e cartão.
-      forma: "UNDEFINED",
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
-
-  // Dois campos do contrato da H.OIKOS não existem na cobrança da Drap e
-  // ficam SÓ aqui, de propósito:
-  //   - centro de custo: a cobrança da Drap não carrega obra. O vínculo por
-  //     obra continua valendo pro lançamento, não pro boleto;
-  //   - política de lembretes: quem lembra o cliente é a H.OIKOS, com os
-  //     prazos gravados em financial_charge_requests.
-  if (!response.ok) throw new Error(`DRAP charge request failed with status ${response.status}`);
-
-  const root = asRecord(await response.json());
+/** Lê a cobrança devolvida. Resposta repetida (200 com `reaproveitada`) é a mesma cobrança
+ *  válida. Sem link https, nenhum link — nunca um inventado. */
+export function lerCobrancaDaDrap(value: unknown): DrapCharge {
+  const root = asRecord(value);
   const data = asRecord(root.cobranca ?? root.data ?? root.charge ?? root);
-  const id = readString(data, ["id", "chargeId", "charge_id"]);
+  const id = readString(data, ["id", "chargeId", "charge_id", "cobranca_id"]);
   if (!id) throw new Error("DRAP charge response has no id");
-
-  // `invoice_url` é a página de pagamento da Drap/Asaas; o boleto puro serve
-  // de segunda opção quando ela não vem.
-  const shareUrl = readString(data, ["invoice_url", "invoiceUrl", "shareUrl", "share_url", "paymentUrl", "payment_url", "bank_slip_url", "bankSlipUrl"]);
-
+  // `invoice_url` é a página de pagamento da Drap/Asaas; o boleto puro é a segunda opção.
+  const shareUrl = readString(data, ["invoice_url", "invoiceUrl", "shareUrl", "share_url", "paymentUrl", "payment_url", "link_pagamento", "bank_slip_url", "bankSlipUrl"]);
   return {
     id,
     status: readString(data, ["status", "situacao"]) ?? "created",
     shareUrl: shareUrl && /^https:\/\//i.test(shareUrl) ? shareUrl : null,
-  } satisfies DrapCharge;
+  };
+}
+
+/** Motivo curto de uma recusa da Drap (parceiro sem documento, Asaas desconectado). */
+export function motivoDaRecusaDrap(detail: unknown): string | null {
+  const body = asRecord(detail);
+  const reason = readString(body, ["detail", "error", "message", "mensagem"]);
+  return reason ? reason.slice(0, 300) : null;
 }
 
 export class DrapApiError extends Error {
@@ -574,17 +558,17 @@ export class DrapApiError extends Error {
 export async function requestDrapApi<T>(
   externalCompanyId: string,
   path: string,
-  init: { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string } = {},
+  init: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string } = {},
 ): Promise<{ data: T | null; status: number; retryAfter: string | null }> {
   if (!isDrapConfigured()) throw new Error("DRAP integration is not configured");
   const method = init.method ?? "GET";
   const headers = await requestHeaders(externalCompanyId);
   // Escrita financeira é operação distribuída (regra 5 do CLAUDE.md): um tempo esgotado
   // numa requisição que a Drap já efetivou faz a tentativa seguinte duplicar o registro.
-  // `createDrapCharge` já mandava a chave; as rotas operacionais não mandavam nenhuma.
   if (init.idempotencyKey) headers.set("Idempotency-Key", init.idempotencyKey);
   const response = await fetch(drapUrl(path), {
     method,
+    redirect: "error",
     headers,
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: AbortSignal.timeout(method === "GET" ? 8000 : 10000),
@@ -600,4 +584,173 @@ export async function requestDrapApi<T>(
 
   if (!response.ok) throw new DrapApiError(response.status, parsed, retryAfter);
   return { data: parsed as T | null, status: response.status, retryAfter };
+}
+
+export type ModulosDaEmpresa =
+  | { ativos: string[]; credencialDesatualizada?: false }
+  /** A credencial guardada aqui não alcança a consulta. Não é o plano da empresa: é a
+   *  chave, emitida antes de a plataforma passar a pedir este acesso. */
+  | { ativos: []; credencialDesatualizada: true };
+
+/**
+ * Quais módulos esta empresa tem ativos na Drap.
+ *
+ * Devolve SÓ os identificadores, de propósito. A Drap é o motor do financeiro e para
+ * quem usa o DRAP Backoffice ela é invisível: o plano e o valor são do DRAP Backoffice. Trazer o
+ * catálogo de preços da Drap para cá criaria uma segunda tabela de preços dentro do
+ * produto, pronta para divergir da real e para vazar na tela.
+ *
+ * O que a plataforma precisa saber é binário: esta empresa pode emitir nota, ou não
+ * pode. Sem isso a pessoa só descobriria tentando e levando erro — descobrir a permissão
+ * errando, na frente do cliente dela.
+ *
+ * ─── POR QUE 403 NÃO É LISTA VAZIA ───
+ *
+ * Os dois chegam aqui como "não pode emitir", e a causa é oposta: lista vazia é o plano
+ * da empresa, 403 é a credencial desta instalação. Tratar o segundo como o primeiro
+ * esconderia uma chave velha atrás de uma frase sobre plano, e quem fosse resolver
+ * ligaria para o suporte pedindo um módulo que a empresa já tem.
+ */
+export async function fetchDrapActiveModules(externalCompanyId: string): Promise<ModulosDaEmpresa> {
+  try {
+    const { data } = await requestDrapApi<{ ativos?: unknown }>(externalCompanyId, "/api/v1/modulos");
+    return {
+      ativos: Array.isArray(data?.ativos)
+        ? (data.ativos as unknown[]).filter((id): id is string => typeof id === "string")
+        : [],
+    };
+  } catch (causa) {
+    if (causa instanceof DrapApiError && causa.status === 403) return { ativos: [], credencialDesatualizada: true };
+    throw causa;
+  }
+}
+
+// ─────────────── Emissão de nota fiscal de serviço ───────────────
+//
+// O formato do serviço fiscal para aqui. Fora deste arquivo a plataforma fala de valor em
+// centavos, `tomador`, `situacao` — e nunca de `parceiro_id`, `discriminacao` ou `focus_ref`.
+
+/** Situação real de uma nota, como o serviço fiscal a reporta. */
+export type SituacaoDaNota = "processando" | "autorizada" | "cancelada" | "erro";
+
+export type NotaFiscalRemota = {
+  id: string;
+  situacao: SituacaoDaNota;
+  ambiente: "homologacao" | "producao" | null;
+  numero: string | null;
+  urlPdf: string | null;
+  /** Motivo da recusa, como veio da prefeitura. */
+  motivoDoErro: string | null;
+};
+
+const SITUACOES = new Set<string>(["processando", "autorizada", "cancelada", "erro"]);
+
+function situacaoDaNota(valor: unknown): SituacaoDaNota {
+  // Situação desconhecida NÃO vira "autorizada" nem some: cai em `processando`, que é a
+  // única leitura que não afirma nada sobre a prefeitura.
+  return typeof valor === "string" && SITUACOES.has(valor) ? valor as SituacaoDaNota : "processando";
+}
+
+function notaRemota(valor: unknown): NotaFiscalRemota | null {
+  const nota = asRecord(valor);
+  const id = readString(nota, ["id"]);
+  if (!id) return null;
+  const ambiente = readString(nota, ["ambiente"]);
+  const urlPdf = readString(nota, ["url_pdf", "urlPdf"]);
+  return {
+    id,
+    situacao: situacaoDaNota(nota.status),
+    ambiente: ambiente === "homologacao" || ambiente === "producao" ? ambiente : null,
+    numero: readString(nota, ["numero"]),
+    // Só https: um link de outra origem colado numa tela de nota fiscal é phishing pronto.
+    urlPdf: urlPdf && /^https:\/\//i.test(urlPdf) ? urlPdf : null,
+    motivoDoErro: readString(nota, ["erro_mensagem", "erroMensagem"]),
+  };
+}
+
+export type EmissaoAceita = {
+  id: string;
+  situacao: SituacaoDaNota;
+  ambiente: "homologacao" | "producao" | null;
+  /** O serviço fiscal reconheceu este pedido de uma tentativa anterior e devolveu a nota
+   *  de antes em vez de emitir outra. */
+  repetida: boolean;
+};
+
+/**
+ * Pede a emissão de uma nota.
+ *
+ * ─── ACEITA NÃO É AUTORIZADA ───
+ *
+ * A resposta de sucesso é 202: o pedido entrou na fila da prefeitura. Quem trata isso
+ * como "nota emitida" anuncia para o cliente um documento que ainda pode ser rejeitado —
+ * e nota rejeitada depois de anunciada como emitida é ligação do contador.
+ *
+ * `situacao` sai daqui como `processando` justamente por isso. Quem decide é a prefeitura,
+ * e a resposta dela vem depois, na consulta.
+ *
+ * A chave de idempotência não é opcional na prática: um tempo esgotado depois de a
+ * prefeitura aceitar deixaria a plataforma sem resposta e com o documento fiscal emitido.
+ * Repetir com a MESMA chave devolve a nota de antes; sem chave, emite a segunda — e duas
+ * notas pelo mesmo serviço só se desfazem com cancelamento, que tem prazo e justificativa.
+ */
+export async function emitirNotaNaDrap(
+  externalCompanyId: string,
+  entrada: { parceiroId: string; valor: number; discriminacao: string; idempotencyKey: string },
+): Promise<EmissaoAceita> {
+  const { data, status } = await requestDrapApi<Record<string, unknown>>(externalCompanyId, "/api/v1/nfse", {
+    method: "POST",
+    idempotencyKey: entrada.idempotencyKey,
+    body: {
+      parceiro_id: entrada.parceiroId,
+      valor: entrada.valor,
+      discriminacao: entrada.discriminacao,
+    },
+  });
+  const corpo = asRecord(data);
+  const id = readString(corpo, ["id"]);
+  // Sem identificador não há como consultar a situação depois. Chamar isso de sucesso
+  // deixaria uma nota possivelmente emitida fora do alcance de qualquer consulta.
+  if (!id) throw new Error("DRAP nfse response has no id");
+  const ambiente = readString(corpo, ["ambiente"]);
+  return {
+    id,
+    situacao: situacaoDaNota(corpo.status),
+    ambiente: ambiente === "homologacao" || ambiente === "producao" ? ambiente : null,
+    // 200 em vez de 202: o pedido já era conhecido.
+    repetida: corpo.repetida === true || status === 200,
+  };
+}
+
+/**
+ * Situação de uma nota, conferida no serviço fiscal.
+ *
+ * `sincronizado: false` significa "este é o estado que estava guardado; ninguém conferiu
+ * agora". A tela precisa poder dizer isso em vez de afirmar uma situação que não foi
+ * confirmada.
+ */
+export async function consultarNotaNaDrap(
+  externalCompanyId: string,
+  id: string,
+): Promise<{ nota: NotaFiscalRemota; sincronizado: boolean } | null> {
+  const { data } = await requestDrapApi<{ nota?: unknown; sincronizado?: unknown }>(
+    externalCompanyId,
+    `/api/v1/nfse/${encodeURIComponent(id)}`,
+  );
+  const corpo = asRecord(data);
+  const nota = notaRemota(corpo.nota);
+  if (!nota) return null;
+  return { nota, sincronizado: corpo.sincronizado === true };
+}
+
+/** As notas mais recentes desta empresa, para atualizar uma listagem inteira sem uma
+ *  consulta por linha. */
+export async function listarNotasNaDrap(externalCompanyId: string, limite = 200): Promise<NotaFiscalRemota[]> {
+  const { data } = await requestDrapApi<{ items?: unknown }>(
+    externalCompanyId,
+    `/api/v1/nfse?limit=${Math.min(Math.max(limite, 1), 500)}&offset=0`,
+  );
+  const items = asRecord(data).items;
+  if (!Array.isArray(items)) return [];
+  return items.map(notaRemota).filter((nota): nota is NotaFiscalRemota => nota !== null);
 }

@@ -140,12 +140,9 @@ test("o cômodo fecha o polígono nos segmentos, o traço não", () => {
   assert.equal(aberto.length, 2);
 });
 
-test("pontos notáveis não inventam coordenada fracionária", () => {
+test("o ponto médio preserva a fração de milímetro", () => {
   const notaveis = pontosNotaveis(doc([parede("p1", { x: 0, y: 0 }, { x: 1001, y: 999 })]));
-  for (const notavel of notaveis) {
-    assert.ok(Number.isInteger(notavel.ponto.x) && Number.isInteger(notavel.ponto.y),
-      `${notavel.tipo} saiu fracionado`);
-  }
+  assert.deepEqual(notaveis.find(p => p.tipo === "meio").ponto, { x: 500.5, y: 499.5 });
 });
 
 test("a trava ortogonal prende no eixo mais próximo", () => {
@@ -190,13 +187,13 @@ test("comprimento com ângulo usa a convenção do desenho técnico", () => {
 test("deslocamento relativo respeita o eixo do desenho", () => {
   const resultado = resolverEntrada({ x: 1000, y: 1000 }, "@3000,1500");
   assert.deepEqual(resultado.ponto, { x: 4000, y: -500 }, "y positivo no comando sobe na planta");
-  assert.equal(resultado.comprimentoMm, Math.round(Math.hypot(3000, 1500)));
+  assert.equal(resultado.comprimentoMm, Math.hypot(3000, 1500));
 });
 
-test("a entrada devolve inteiro e nunca zero negativo", () => {
+test("a entrada preserva precisão e nunca devolve zero negativo", () => {
   const resultado = resolverEntrada({ x: 0, y: 0 }, "1000<0");
   assert.ok(Object.is(resultado.ponto.y, 0), "zero negativo vira falso conflito na comparação de versões");
-  assert.ok(Number.isInteger(resolverEntrada({ x: 0, y: 0 }, "1234<37").ponto.x));
+  assert.ok(Math.abs(resolverEntrada({ x: 0, y: 0 }, "1234<37").ponto.x - 1234 * Math.cos(37 * Math.PI / 180)) < 1e-9);
 });
 
 test("entrada sem sentido não move nada", () => {
@@ -219,7 +216,7 @@ test("mover um vértice não mexe nos outros e mantém o elemento válido", () =
   assert.deepEqual(original.pontos[2], { x: 4000, y: 3000 }, "o original não é alterado no lugar");
   assert.deepEqual(moverVertice(original, 9, { x: 0, y: 0 }), original, "índice fora da lista não faz nada");
   assert.deepEqual(verticesDe(original).map((v) => v.indice), [0, 1, 2, 3]);
-  assert.deepEqual(verticesDe(parede("p", { x: 0, y: 0 }, { x: 1, y: 0 })), [], "parede não tem vértice de arrastar");
+  assert.deepEqual(verticesDe(parede("p", { x: 0, y: 0 }, { x: 1, y: 0 })).map(v => v.indice), [0, 1], "as pontas da parede são editáveis");
 });
 
 // ## Ida e volta em DXF
@@ -294,7 +291,7 @@ test("o nome da camada vai sem acento e sem colisão, porque o DXF R12 não os a
   const saida = exportarDxf(documento);
   assert.ok(!/[ÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç]/.test(saida), "acento no nome faz o CAD recusar o arquivo");
   const lido = lerDxf(saida, { unidade: "mm" });
-  assert.equal(lido.camadas[0].nome, "LUMINOTECNICO");
+  assert.ok(lido.camadas.some((camada) => camada.nome === "LUMINOTECNICO"), "a camada volta pelo nome sem acento");
   const nomes = [...saida.matchAll(/^2\nLUMINOTECNICO.*$/gm)].map((casado) => casado[0]);
   assert.equal(new Set(nomes).size, nomes.length, "duas camadas não podem virar o mesmo nome");
 });
@@ -365,7 +362,7 @@ test("os pontos do arco ficam no raio e cobrem só a varredura", () => {
   }
   assert.deepEqual(pontos[0], { x: 3000, y: 2000 }, "0° é à direita");
   assert.deepEqual(pontos[pontos.length - 1], { x: 2000, y: 1000 }, "90° sobe na planta");
-  assert.ok(pontos.every((ponto) => Number.isInteger(ponto.x) && Number.isInteger(ponto.y)));
+  assert.ok(pontos.every(ponto => Math.abs(Math.hypot(ponto.x - 2000, ponto.y - 2000) - 1000) < 1e-9));
 });
 
 test("o círculo fecha em si mesmo", () => {
@@ -717,4 +714,60 @@ test("o que não é traço nem parede não apara nem estende", () => {
   const corte = cortante({ x: 0, y: -1000 }, { x: 0, y: 1000 });
   assert.equal(aparar(comodo("c1", [{ x: 0, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 1000 }]), corte, { x: 500, y: 0 }), null);
   assert.equal(estender(arco("a1", { x: 0, y: 0 }, 500, 0, 90), corte, { x: 500, y: 0 }), null);
+});
+
+// ## Ferramentas corrigidas: aparar pelo clique, estender pela ponta, encaixe em desenho grande
+
+test("aparar no meio de uma polilinha não arrasta o segmento vizinho e a divide em duas", () => {
+  const { apararElemento, limitesDeCorte } = cad;
+  const traco = { id: "t1", camada: "layout", tipo: "traco", espessuraMm: 10,
+    pontos: [{ x: 0, y: 0 }, { x: 4000, y: 0 }, { x: 4000, y: 4000 }, { x: 8000, y: 4000 }] };
+  const cortes = [parede("c1", { x: 3000, y: 1000 }, { x: 5000, y: 1000 }), parede("c2", { x: 3000, y: 3000 }, { x: 5000, y: 3000 })];
+  const pedacos = apararElemento(traco, limitesDeCorte(doc([traco, ...cortes]), "t1"), { x: 4000, y: 2000 });
+  assert.equal(pedacos.length, 2);
+  assert.deepEqual(pedacos[0].pontos, [{ x: 0, y: 0 }, { x: 4000, y: 0 }, { x: 4000, y: 1000 }], "o primeiro trecho segue intacto até o corte");
+  assert.deepEqual(pedacos[1].pontos, [{ x: 4000, y: 3000 }, { x: 4000, y: 4000 }, { x: 8000, y: 4000 }]);
+  assert.equal(pedacos[0].id, "t1");
+  for (const pedaco of pedacos) assert.equal(elementoSchema.safeParse({ ...pedaco, id: pedaco.id || "novo" }).success, true);
+});
+
+test("círculo cortado por duas linhas vira o arco que sobra, do lado oposto ao clique", () => {
+  const { apararElemento, limitesDeCorte } = cad;
+  const circulo = arco("a1", { x: 0, y: 0 }, 1000, 0, 360);
+  const linha = parede("l1", { x: -2000, y: 0 }, { x: 2000, y: 0 });
+  // Clique na metade de cima (y negativo na tela): sobra a de baixo, de 180° a 360°.
+  const [resto] = apararElemento(circulo, limitesDeCorte(doc([circulo, linha]), "a1"), { x: 0, y: -1000 });
+  assert.equal(resto.tipo, "arco");
+  assert.equal(resto.inicioGraus, 180);
+  assert.equal(resto.varreduraGraus, 180);
+});
+
+test("estender só mexe na ponta da polilinha, nunca num segmento do meio", () => {
+  const { estenderElemento, limitesDeCorte } = cad;
+  const traco = { id: "t1", camada: "layout", tipo: "traco", espessuraMm: 10, pontos: [{ x: 0, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 1000 }] };
+  const limite = parede("l1", { x: 0, y: 3000 }, { x: 2000, y: 3000 });
+  const esticado = estenderElemento(traco, limitesDeCorte(doc([traco, limite]), "t1"), { x: 1000, y: 900 });
+  assert.deepEqual(esticado.pontos, [{ x: 0, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 3000 }]);
+  assert.equal(estenderElemento(traco, limitesDeCorte(doc([traco, limite]), "t1"), { x: 0, y: 0 }), null, "a outra ponta não tem nada no caminho");
+});
+
+test("encaixe em desenho grande usa o índice e acha o mesmo ponto que a varredura", () => {
+  const elementos = [];
+  for (let i = 0; i < 5000; i += 1) elementos.push(parede(`p${i}`, { x: i * 1000, y: 0 }, { x: i * 1000 + 800, y: 0 }));
+  const grande = doc(elementos);
+  const encaixe = encaixePerto(grande, { x: 3_456_790, y: 30 }, padrao);
+  assert.equal(encaixe.tipo, "extremo");
+  assert.deepEqual(encaixe.ponto, { x: 3_456_800, y: 0 });
+  const ignorado = encaixePerto(grande, { x: 3_456_790, y: 30 }, { ...padrao, ignorar: new Set(["p3456"]) });
+  assert.notEqual(ignorado.elementoId, "p3456", "o que está sendo arrastado não encaixa em si mesmo");
+});
+
+test("a edição valida só o que mudou, mas ainda recusa o que é inválido", async () => {
+  const { validarAlteracao } = await vite.ssrLoadModule("/lib/prancheta.ts");
+  const base = doc([parede("p1", { x: 0, y: 0 }, { x: 1000, y: 0 }), parede("p2", { x: 0, y: 0 }, { x: 0, y: 1000 })]);
+  const movida = { ...base, elementos: [base.elementos[0], { ...base.elementos[1], b: { x: 0, y: 2000 } }] };
+  assert.equal(validarAlteracao(base, movida), true);
+  assert.equal(validarAlteracao(base, { ...base, elementos: [...base.elementos, { ...base.elementos[0], espessuraMm: -5, id: "p3" }] }), false, "elemento novo inválido");
+  assert.equal(validarAlteracao(base, { ...base, elementos: [...base.elementos, { ...base.elementos[0] }] }), false, "identificador repetido");
+  assert.equal(validarAlteracao(base, { ...base, camadas: [] }), false, "prancha sem camada");
 });

@@ -7,6 +7,7 @@ import {
   apiRoute,
   auditStatement,
   jsonBody,
+  requireFerramenta,
   requireModulePermission,
   requireOrganizationContext,
   validationError,
@@ -57,7 +58,9 @@ export async function GET(request: Request) {
     };
     if (kind === "project" || kind === "work") add("p.kind = ?", kind);
     if (status) add("p.status = ?", status);
-    if (query) add("(p.name LIKE ? OR p.code LIKE ? OR c.name LIKE ?)", `%${query}%`);
+    // Buscar pelo nome do cliente só para quem pode ver clientes: senão a lista de obras
+    // que casam com "?q=" revelaria quem são os clientes a quem não tem acesso ao CRM.
+    if (query) add(context.member.permissions.crm.view ? "(p.name LIKE ? OR p.code LIKE ? OR c.name LIKE ?)" : "(p.name LIKE ? OR p.code LIKE ?)", `%${query}%`);
 
     const result = await context.db
       .prepare(`${projectSelect} WHERE ${filters.join(" AND ")} ORDER BY p.updated_at DESC LIMIT 100`)

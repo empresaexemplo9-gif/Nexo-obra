@@ -19,6 +19,15 @@ Construir um SaaS simples e confiável para arquitetura e construção civil. O 
 9. Texto visível deve ser português do Brasil, curto e específico.
 10. Não crie card, menu, gráfico ou filtro sem uma pergunta real que ele responda.
 11. Runtime de produção usa somente persistência e integrações reais. Mock, demo, fixture, seed fictício e fallback demonstrativo ficam restritos a testes automatizados e nunca alimentam API ou interface de produção.
+12. Única exceção à regra 11, pedida pelo dono do produto: a demonstração pública em `/demonstracao`. Ela usa as telas reais da plataforma; o que muda é a origem do dado. Os cadastros fictícios moram só em `lib/demonstracao/` (`respostas.json`, gerado por `scripts/gerar-demonstracao.mjs` a partir da API real, mais `dados.ts`), e quem responde aos pedidos `/api/...` é `lib/demonstracao/servidor.ts`, dentro do navegador do visitante. Nada chega a API, banco ou tela de empresa; as edições valem só na aba e somem ao fechá-la. A faixa fixa diz o tempo todo que é demonstração. O que não é emulado é recusado com aviso — nunca dado como feito, e nada fiscal ou financeiro é "emitido". Não amplie a exceção para outra rota; `tests/demonstracao.test.mjs` falha se outro módulo importar essa pasta.
+
+## Repositório
+
+O GitHub (`origin`) é o repositório principal e **só existe a branch `main`**. Toda implementação e toda implantação são feitas direto na `main`: não crie branches nem pull requests. Antes de enviar, rode lint, tipagem, testes e build; a `main` publica em produção, então só vai para ela o que passou em tudo.
+
+A publicação é automática: o Vercel (plano Hobby) constrói cada envio à `main`, mas só quando o autor do commit é o dono da conta. Commit com outro autor não gera deploy e a produção fica no código antigo. Antes do primeiro commit da sessão, configure o autor com `git config user.name "empresaexemplo9-gif"` e `git config user.email "empresaexemplo9@gmail.com"`.
+
+O GitLab é espelho opcional. Só quando `GITLAB_REPO_URL` e `GITLAB_TOKEN` (escopo `write_repository`) estiverem nas variáveis do ambiente, envie também a `main` ao GitLab, montando a URL autenticada só na hora do envio e sem gravá-la em `.git/config`. Token nunca vai para código, commit ou chat.
 
 ## Regra de interface
 
@@ -28,6 +37,7 @@ Cada tela precisa ter:
 - a informação mínima para executá-la;
 - estados de carregamento, vazio, erro e sucesso;
 - boa leitura em 320 px e em desktop;
+- a largura toda da página: nunca uma coluna estreita centralizada (`mx-auto max-w-*`) com as laterais vazias. Distribua o conteúdo em colunas na horizontal e continue na vertical só quando o espaço acabar; não estique um bloco único para preencher — acrescente colunas;
 - controles com label acessível e navegação por teclado;
 - números monetários em centavos no banco e formatados apenas na borda da interface.
 
@@ -81,7 +91,7 @@ Ao ampliar a superfície DRAP:
 
 Em produção, fallback demonstrativo é proibido. Um fallback só é aceitável quando deriva exclusivamente de outra fonte real do mesmo domínio — por exemplo, calcular o resumo a partir de lançamentos reais da DRAP quando `/api/v1/resumo` não existe naquele ambiente — e precisa declarar truncamento ou indisponibilidade quando não houver base suficiente.
 
-Operações externas de alto impacto, como emissão de NFS-e, cancelamento fiscal e cobrança, só podem ser apresentadas ao usuário como concluídas depois da confirmação real do backend remoto. A H.OIKOS nunca deve fabricar ID, status, link ou pagamento.
+Operações externas de alto impacto, como emissão de NFS-e, cancelamento fiscal e cobrança, só podem ser apresentadas ao usuário como concluídas depois da confirmação real do backend remoto. O DRAP Backoffice nunca deve fabricar ID, status, link ou pagamento.
 
 ## Definição de pronto para uma funcionalidade
 

@@ -15,6 +15,8 @@ type Task = {
   id: string; projectId: string; projectName: string; title: string; status: string; priority: string;
   assigneeName: string | null; parentTaskId: string | null; startsAt: string | null; dueAt: string | null;
   estimatedMinutes: number;
+  // Vêm de /api/schedule. Quando a lista chega de /api/tasks, a tela calcula com a mesma regra.
+  critical?: boolean; slackDays?: number | null;
 };
 
 type Project = { id: string; code: string; name: string; targetDate: string | null };
