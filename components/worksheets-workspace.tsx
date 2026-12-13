@@ -21,9 +21,8 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  cellKey, columnName, deleteColumn, deleteRow, displayValue, evaluateSheet, fillDown, fillRight,
-  chavesDoRetangulo, insertColumn, insertRow, moveAnalysis, parseCellKey, resumoDaSelecao,
-  rotuloDoRetangulo, sheetToCsv, sortRows,
+  cellKey, columnName, deleteColumn, deleteRow, displayValue, evaluateSheet, fillDown,
+  insertColumn, insertRow, moveAnalysis, parseCellKey, sheetToCsv, sortRows,
   axisLastFilled, axisRange, axisTotal,
   SHEET_FUNCTIONS, SHEET_MAX_COLUMNS, SHEET_MAX_ROWS, type SheetAxis, type SheetCells, type SheetResult,
 } from "@/lib/spreadsheet";
@@ -91,62 +90,10 @@ function download(name: string, content: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
-/** A média vai a 10 casas no formato padrão e estoura a linha em 320 px. Arredondar na
- *  EXIBIÇÃO, nunca no valor: a conta continua exata. */
-function arredondarExibicao(valor: number | null) {
-  return valor === null ? null : Number(valor.toFixed(2));
-}
-
 type AxisSelection = { kind: SheetAxis; index: number };
-export type AlvoDoMenu = { tipo: "celula" } | { tipo: "linha"; index: number } | { tipo: "coluna"; index: number };
-
-/**
- * Uma linha ou coluna a mais (passo 1) ou a menos (passo -1) em `alvo`, com tudo o que
- * guarda posição andando junto: fórmulas, parâmetros da leitura financeira, negrito,
- * estilos, notas, mesclagens, regras, formatos e larguras de coluna e o que está oculto.
- * Sem deslocar os parâmetros, a coluna marcada como "Custo" passaria a apontar para a
- * vizinha e a leitura financeira leria a coluna errada, sem erro nenhum na tela.
- */
-function mudarEstrutura(sheet: Worksheet, eixo: "row" | "column", alvo: number, passo: 1 | -1): Worksheet {
-  const content = sheet.content;
-  const cells = eixo === "row" ? (passo > 0 ? insertRow(content.cells, alvo) : deleteRow(content.cells, alvo))
-    : (passo > 0 ? insertColumn(content.cells, alvo) : deleteColumn(content.cells, alvo));
-  const moveColumns = <T,>(values: Record<string, T>) => {
-    if (eixo !== "column") return values;
-    const output: Record<string, T> = {};
-    for (const [key, value] of Object.entries(values)) {
-      const index = parseCellKey(`${key}1`)?.column;
-      if (index === undefined || (passo < 0 && index === alvo)) continue;
-      output[columnName(index < alvo ? index : index + passo)] = value;
-    }
-    return output;
-  };
-  const bold = Object.keys(shiftKeyed(Object.fromEntries(content.bold.map((key) => [key, true])), eixo, alvo, passo));
-  return {
-    ...sheet,
-    rows: eixo === "row" ? sheet.rows + passo : sheet.rows,
-    columns: eixo === "column" ? sheet.columns + passo : sheet.columns,
-    content: {
-      ...content, cells, bold,
-      analysis: moveAnalysis(content.analysis, eixo, alvo, passo),
-      formats: moveColumns(content.formats), widths: moveColumns(content.widths),
-      advanced: moveAdvanced(content.advanced ?? emptyAdvanced, eixo, alvo, passo),
-      styles: shiftKeyed(content.styles ?? {}, eixo, alvo, passo),
-      notes: shiftKeyed(content.notes ?? {}, eixo, alvo, passo),
-      merges: shiftMerges(content.merges ?? [], eixo, alvo, passo),
-      hiddenRows: eixo === "row" ? shiftIndices(content.hiddenRows ?? [], alvo, passo, SHEET_MAX_ROWS) : content.hiddenRows,
-      hiddenColumns: eixo === "column" ? shiftIndices(content.hiddenColumns ?? [], alvo, passo, SHEET_MAX_COLUMNS) : content.hiddenColumns,
-    },
-  };
-}
-
-const LARGURA_PADRAO = 120, LARGURA_MIN = 60, LARGURA_MAX = 600, LARGURA_GUIA = 48;
 
 function Grid({
-  cells, columns, rows, computed, active, selected, axis,
-  onActive, onEstender, onAxis, onChange, onColar, onDesfazer, onRefazer,
-  formats, bold, widths, filter, readOnly, onCopyCells, colors, issues, frozen: fixasPedidas, onWidth, styles, merges, onFormatar,
-  notes, hiddenRows, hiddenColumns, onContexto, onLimpar, onRecortar,
+  cells, columns, rows, computed, active, axis, onActive, onAxis, onChange,
 }: {
   frozen: number; onWidth: (column: number, width: number) => void;
   notes: Record<string, string>; hiddenRows: Set<number>; hiddenColumns: Set<number>;
@@ -156,13 +103,8 @@ function Grid({
   formats: Record<string, string>; bold: string[]; widths: Record<string, number>; filter: string; readOnly: boolean;
   onCopyCells: () => string;
   cells: SheetCells; columns: number; rows: number; computed: SheetResult;
-  active: string; selected: Set<string>; axis: AxisSelection | null;
-  onActive: (key: string, additive?: boolean) => void;
-  onEstender: (key: string) => void;
+  active: string; axis: AxisSelection | null; onActive: (key: string) => void;
   onAxis: (kind: SheetAxis, index: number) => void; onChange: (key: string, value: string) => void;
-  onColar: (texto: string) => void;
-  onDesfazer: () => void;
-  onRefazer: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -257,64 +199,28 @@ function Grid({
     <table className="border-collapse text-sm">
       <thead className="sticky top-0 z-10">
         <tr>
-          <th style={guia} className="sticky left-0 z-20 border border-drap-200 bg-drap-100 p-1 text-xs font-medium text-drap-600">#</th>
-          {Array.from({ length: columns }, (_, column) => hiddenColumns.has(column) ? null : (
-            <th key={column} style={{ ...estiloColuna(column, "var(--color-drap-100, #f1f5f9)"), ...(column < frozen ? { zIndex: 25, boxShadow: "1px 0 0 0 var(--color-drap-200)" } : {}) }}
-              title={hiddenColumns.has(column - 1) ? "Há coluna oculta antes desta. Botão direito para reexibir." : undefined}
-              className={`relative border border-drap-200 p-0 text-xs font-medium ${hiddenColumns.has(column - 1) ? "border-l-4 border-l-drap-500" : ""}`}>
+          <th className="sticky left-0 z-20 w-12 border border-hoikos-200 bg-hoikos-100 p-1 text-xs font-medium text-hoikos-600">#</th>
+          {Array.from({ length: columns }, (_, column) => (
+            <th key={column} className="min-w-[7.5rem] border border-hoikos-200 p-0 text-xs font-medium">
               <button
                 type="button" onClick={() => onAxis("column", column)}
-                onContextMenu={() => { onAxis("column", column); onContexto({ tipo: "coluna", index: column }); }}
                 aria-label={`Selecionar coluna ${columnName(column)}`}
                 aria-pressed={axis?.kind === "column" && axis.index === column}
-                className={`h-7 w-full px-1 ${axis?.kind === "column" && axis.index === column ? "bg-drap-700 text-white" : "bg-drap-100 text-drap-700"}`}
+                className={`h-7 w-full px-1 ${axis?.kind === "column" && axis.index === column ? "bg-hoikos-700 text-white" : "bg-hoikos-100 text-hoikos-700"}`}
               >{columnName(column)}</button>
-              {readOnly ? null : <div
-                role="separator" aria-orientation="vertical" tabIndex={0}
-                aria-label={`Largura da coluna ${columnName(column)}`}
-                aria-valuemin={LARGURA_MIN} aria-valuemax={LARGURA_MAX} aria-valuenow={largura(column)}
-                title="Arraste para ajustar a largura. Com o teclado, use as setas."
-                className="absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize touch-none outline-none hover:bg-drap-400 focus-visible:bg-drap-600"
-                onPointerDown={(event) => {
-                  event.preventDefault();
-                  const inicio = event.clientX, base = largura(column);
-                  const alvo = event.currentTarget;
-                  alvo.setPointerCapture(event.pointerId);
-                  const mover = (evento: PointerEvent) => setLarguraAoVivo({ column, width: Math.max(LARGURA_MIN, Math.min(LARGURA_MAX, Math.round(base + evento.clientX - inicio))) });
-                  const soltar = (evento: PointerEvent) => {
-                    alvo.removeEventListener("pointermove", mover);
-                    alvo.removeEventListener("pointerup", soltar);
-                    alvo.removeEventListener("pointercancel", soltar);
-                    const final = Math.max(LARGURA_MIN, Math.min(LARGURA_MAX, Math.round(base + evento.clientX - inicio)));
-                    setLarguraAoVivo(null);
-                    if (final !== base) onWidth(column, final);
-                  };
-                  alvo.addEventListener("pointermove", mover);
-                  alvo.addEventListener("pointerup", soltar);
-                  alvo.addEventListener("pointercancel", soltar);
-                }}
-                onKeyDown={(event) => {
-                  const passo = event.shiftKey ? 40 : 10;
-                  const atual = largura(column);
-                  if (event.key === "ArrowRight") { event.preventDefault(); onWidth(column, Math.min(LARGURA_MAX, atual + passo)); }
-                  if (event.key === "ArrowLeft") { event.preventDefault(); onWidth(column, Math.max(LARGURA_MIN, atual - passo)); }
-                }}
-              />}
             </th>
           ))}
         </tr>
       </thead>
       <tbody>
-        {Array.from({ length: rows }, (_, row) => hiddenRows.has(row) ? null : (
-          <tr key={row} hidden={!!filter.trim() && !Array.from({ length: columns }, (_, column) => formattedCell(computed[cellKey({ column, row })], formats[columnName(column)])).join(" ").toLocaleLowerCase("pt-BR").includes(filter.trim().toLocaleLowerCase("pt-BR"))}>
-            <th style={guia} title={hiddenRows.has(row - 1) ? "Há linha oculta acima desta. Botão direito para reexibir." : undefined}
-              className={`sticky left-0 z-10 border border-drap-200 bg-drap-100 p-0 text-xs font-medium ${hiddenRows.has(row - 1) ? "border-t-4 border-t-drap-500" : ""}`}>
+        {Array.from({ length: rows }, (_, row) => (
+          <tr key={row}>
+            <th className="sticky left-0 z-10 border border-hoikos-200 p-0 text-xs font-medium">
               <button
                 type="button" onClick={() => onAxis("row", row)}
-                onContextMenu={() => { onAxis("row", row); onContexto({ tipo: "linha", index: row }); }}
                 aria-label={`Selecionar linha ${row + 1}`}
                 aria-pressed={axis?.kind === "row" && axis.index === row}
-                className={`h-8 w-full px-1 ${axis?.kind === "row" && axis.index === row ? "bg-drap-700 text-white" : "bg-drap-100 text-drap-600"}`}
+                className={`h-8 w-full px-1 ${axis?.kind === "row" && axis.index === row ? "bg-hoikos-700 text-white" : "bg-hoikos-100 text-hoikos-600"}`}
               >{row + 1}</button>
             </th>
             {Array.from({ length: columns }, (_, column) => {
@@ -327,29 +233,7 @@ function Grid({
               const isActive = active === key;
               const isEditing = editing === key;
               const inAxis = axis ? (axis.kind === "row" ? axis.index === row : axis.index === column) : false;
-              const isSelected = selected.has(key);
-              const fixa = column < frozen;
-              const marcada = inAxis || isSelected;
-              // A cor condicional é regra de dado e vence o preenchimento escolhido à mão.
-              const fundo = colors[key] ?? (estilo?.fill ? fillColors[estilo.fill] : undefined);
-              return <td
-                key={key} title={[issues.get(key), nota ? `Nota: ${nota}` : ""].filter(Boolean).join("\n") || undefined}
-                colSpan={bloco?.colSpan} rowSpan={bloco?.rowSpan}
-                style={{
-                  ...estiloColuna(column, fundo ?? (fixa && marcada ? "var(--color-drap-50)" : undefined), bloco ? bloco.bounds.right : column),
-                  // Com fundo próprio, a seleção vira um véu por cima, senão sumiria.
-                  ...(fundo && marcada ? { backgroundImage: "linear-gradient(rgba(15,23,42,.1),rgba(15,23,42,.1))" } : {}),
-                  ...(bloco && bloco.rowSpan > 1 ? { height: 1 } : {}),
-                  boxShadow: issues.has(key) ? "inset 0 -3px #dc2626" : undefined,
-                  // Célula fixa desenha a própria borda: com `border-collapse` a borda não
-                  // acompanha o `sticky` e o texto que rola por baixo aparecia pela fresta.
-                  ...(fixa ? { outline: `${isActive ? 2 : 1}px solid ${isActive ? "var(--color-drap-700)" : "var(--color-drap-200)"}`, outlineOffset: -1 } : {}),
-                  fontWeight: negrito.has(key) ? 700 : undefined,
-                }}
-                className={`border p-0 ${nota ? "relative" : ""} ${marcada ? "bg-drap-50" : ""} ${isActive ? "border-drap-700 ring-1 ring-drap-700" : "border-drap-200"}`}
-              >
-                {/* O triângulo do canto é a marca de nota do Excel e do Google Planilhas. */}
-                {nota ? <span aria-hidden="true" className="pointer-events-none absolute top-0 right-0 size-0 border-t-[7px] border-l-[7px] border-t-amber-500 border-l-transparent" /> : null}
+              return <td key={key} className={`border p-0 ${inAxis ? "bg-hoikos-50" : ""} ${isActive ? "border-hoikos-700 ring-1 ring-hoikos-700" : "border-hoikos-200"}`}>
                 {isEditing ? (
                   <input
                     autoFocus value={draft} aria-label={`Célula ${key}`}
@@ -459,10 +343,6 @@ export function WorksheetsWorkspace({ query = "" }: { query?: string }) {
   const [canGovern, setCanGovern] = useState(false);
   const [sources, setSources] = useState<DataSource[]>([]);
   const [active, setActive] = useState("A1");
-  // A seleção é um RETÂNGULO (âncora → foco) mais as avulsas do Ctrl + clique. Era uma
-  // lista solta de chaves, que não tinha como representar "da linha 2 até a 31".
-  const [faixa, setFaixa] = useState<{ ancora: string; foco: string } | null>({ ancora: "A1", foco: "A1" });
-  const [avulsas, setAvulsas] = useState<string[]>([]);
   const [axis, setAxis] = useState<AxisSelection | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -507,8 +387,6 @@ export function WorksheetsWorkspace({ query = "" }: { query?: string }) {
     resetCurrent(result.worksheet);
     setAccess(result.access);
     setActive("A1");
-    setFaixa({ ancora: "A1", foco: "A1" });
-    setAvulsas([]);
     setAxis(null);
     setDirty(false);
     setRowFilter("");
@@ -606,6 +484,25 @@ export function WorksheetsWorkspace({ query = "" }: { query?: string }) {
     const target = axis ?? { kind: "column" as SheetAxis, index: parseCellKey(active)?.column ?? 0 };
     return { ...target, total: axisTotal(computed, target.kind, target.index, current?.content.analysis.ignoreRows ?? []) };
   }, [axis, active, computed, current?.content.analysis.ignoreRows]);
+
+  const selectCell = useCallback((key: string) => { setActive(key); setAxis(null); }, []);
+
+  // Clicar no cabeçalho seleciona o eixo inteiro e leva o cursor para a primeira
+  // célula livre dele, que é onde o total entra.
+  function selectAxis(kind: SheetAxis, index: number) {
+    if (!current) return;
+    const limit = kind === "row" ? current.columns : current.rows;
+    const next = Math.min(axisLastFilled(current.content.cells, kind, index) + 1, limit - 1);
+    setAxis({ kind, index });
+    setActive(kind === "row" ? cellKey({ column: next, row: index }) : cellKey({ column: index, row: next }));
+  }
+
+  // Total do que está selecionado. Sem eixo escolhido vale a coluna do cursor,
+  // que era o único comportamento que existia.
+  const axisSum = useMemo(() => {
+    const target = axis ?? { kind: "column" as SheetAxis, index: parseCellKey(active)?.column ?? 0 };
+    return { ...target, total: axisTotal(computed, target.kind, target.index) };
+  }, [axis, active, computed]);
 
   const selection = useMemo(() => {
     if (!current) return null;
@@ -705,6 +602,16 @@ export function WorksheetsWorkspace({ query = "" }: { query?: string }) {
       }
       return { ...sheet, content: { ...sheet.content, cells } };
     });
+    if (operation === "delete-row" || operation === "delete-column") {
+      setActive(cellKey({
+        column: Math.min(address.column, nextColumns - 1),
+        row: Math.min(address.row, nextRows - 1),
+      }));
+    }
+    // Inserir ou remover desloca os índices. Manter o eixo selecionado faria o
+    // total passar a somar outra linha sem aviso nenhum na tela.
+    if (operation !== "fill-down") setAxis(null);
+    setDirty(true);
   }
 
   function sort(direction: "asc" | "desc") {
@@ -1187,26 +1094,6 @@ export function WorksheetsWorkspace({ query = "" }: { query?: string }) {
     if (!name || !current || readOnly) return;
     const address = parseCellKey(active);
     const rangeFunctions = new Set(["SOMA", "MEDIA", "MIN", "MAX", "CONT.NUM", "CONT.VALORES", "MEDIANA"]);
-    if (!axis && selected.length > 1 && rangeFunctions.has(name) && address) {
-      // O resultado fica numa célula livre abaixo da seleção, sem substituir
-      // uma parcela ou incluir a própria fórmula na soma.
-      let row = Math.max(...selected.map((key) => parseCellKey(key)!.row)) + 1;
-      while (row < SHEET_MAX_ROWS && current.content.cells[cellKey({ column: address.column, row })]?.trim()) row += 1;
-      if (row >= SHEET_MAX_ROWS) { toast.error("Não há célula livre abaixo da seleção para inserir o resultado."); return; }
-      const destination = cellKey({ column: address.column, row });
-      // Célula e altura numa alteração só: em duas, desfazer uma vez tiraria a fórmula
-      // e deixaria a linha extra, e seriam necessários dois cliques para voltar.
-      aplicar(`Inserir ${name} em ${destination}`, (sheet) => ({
-        ...sheet,
-        rows: Math.max(sheet.rows, row + 1),
-        content: {
-          ...sheet.content,
-          cells: { ...sheet.content.cells, [destination]: `=${name}(${selected.join(";")})` },
-        },
-      }));
-      selectCell(destination);
-      return;
-    }
     // O intervalo segue o eixo selecionado. Antes os dois extremos usavam
     // address.column, então a faixa era sempre vertical e a linha selecionada
     // recebia a soma de uma coluna.
@@ -1540,63 +1427,14 @@ export function WorksheetsWorkspace({ query = "" }: { query?: string }) {
                 formats={current.content.formats} bold={current.content.bold} widths={current.content.widths} filter={rowFilter} readOnly={readOnly}
                 onCopyCells={copiarSelecao}
                 cells={current.content.cells} columns={current.columns} rows={current.rows}
-                computed={computed} active={active} selected={selectedSet} axis={axis}
-                onActive={selectCell} onEstender={estenderAte} onAxis={selectAxis} onChange={updateCell}
-                onColar={colar} onDesfazer={desfazerAgora} onRefazer={refazerAgora}
-                frozen={Math.min(current.content.frozenColumns ?? 0, current.columns)}
-                styles={estilos} merges={mesclagens} onFormatar={formatarAtalho}
-                onWidth={(column, width) => updateContent(`Largura da coluna ${columnName(column)}`, (content) => ({ ...content, widths: { ...content.widths, [columnName(column)]: width } }))}
+                computed={computed} active={active} axis={axis}
+                onActive={selectCell} onAxis={selectAxis} onChange={updateCell}
               />
-              </div></ContextMenuTrigger>
-              <WorksheetContextMenu estado={estadoDoMenu} onAcao={acaoDoMenu} />
-              </ContextMenu>
-              {/*
-                A barra de resumo. Antes era uma frase de ajuda com uma soma grudada no
-                fim, que depois de qualquer clique dizia "Soma da seleção (1 células)":
-                plural errado, número que a barra de fórmulas já mostrava, e que derrubava
-                o "Total da coluna" — a leitura que interessa num orçamento.
-                `aria-live` porque a soma é o propósito da tela e mudava em silêncio.
-              */}
-              <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-drap-200 bg-drap-50 px-3 py-2 text-xs text-drap-700">
-                <span className="font-mono">
-                  {axis
-                    ? (axis.kind === "row" ? `Linha ${axis.index + 1}` : `Coluna ${columnName(axis.index)}`)
-                    : faixa ? rotuloDoRetangulo(faixa.ancora, faixa.foco) : active}
-                </span>
-                {axis ? <span>Total <strong className="tabular-nums">{displayValue(axisSum.total)}</strong></span> : null}
-                {!axis && resumo.celulas <= 1 ? (
-                  // Uma célula só: o valor dela já está na barra de fórmulas logo acima.
-                  // Repeti-lo aqui era o velho "Soma da seleção (1 células)" — e ele
-                  // derrubava o total da coluna, que é a leitura que falta na tela.
-                  <span>Total da coluna {columnName(axisSum.index)} <strong className="tabular-nums">{displayValue(axisSum.total)}</strong></span>
-                ) : null}
-                {resumo.celulas > 1 ? <span>Preenchidas <strong className="tabular-nums">{resumo.preenchidas}</strong></span> : null}
-                {resumo.celulas > 1 && resumo.soma !== null ? (
-                  <>
-                    {axis ? null : <span>Soma <strong className="tabular-nums">{displayValue(resumo.soma)}</strong></span>}
-                    <span>Média <strong className="tabular-nums">{displayValue(arredondarExibicao(resumo.media))}</strong></span>
-                    <span>Mín <strong className="tabular-nums">{displayValue(resumo.minimo)}</strong></span>
-                    <span>Máx <strong className="tabular-nums">{displayValue(resumo.maximo)}</strong></span>
-                    {resumo.numericas !== resumo.preenchidas ? <span className="text-drap-500">{resumo.numericas} numéricas</span> : null}
-                  </>
-                ) : null}
-                {resumo.celulas > 1 && resumo.soma === null ? (
-                  // Nunca exibir "Soma 0" aqui: zero se lê como zero de verdade.
-                  <span className="text-drap-500">{resumo.preenchidas ? "sem número para somar" : "nenhuma célula preenchida"}</span>
-                ) : null}
-                {resumo.comErro ? <span className="font-medium">{resumo.comErro} com erro, fora das contas</span> : null}
-              </div>
-              <details className="text-xs leading-5 text-drap-500">
-                <summary className="cursor-pointer">Atalhos</summary>
-                <p className="mt-1">
-                  Enter ou F2 edita, setas navegam, Tab anda na linha, Delete limpa. Arraste com o mouse ou use
-                  Shift + clique e Shift + setas para marcar um intervalo. Clique no cabeçalho para selecionar a linha
-                  ou a coluna inteira. Ctrl + clique (ou ⌘ + clique) adiciona ou remove células avulsas.
-                  Ctrl + C copia os valores selecionados; Ctrl + V cola tabelas do Excel ou Google Planilhas a partir da célula ativa.
-                  Referências como $A$1 ficam fixas ao preencher para baixo. Marque um intervalo para preencher cada coluna dele a partir da primeira linha.
-                  Ctrl + B, Ctrl + I e Ctrl + U aplicam negrito, itálico e sublinhado ao que está marcado. Mesclar mantém só o conteúdo do canto superior esquerdo.
-                </p>
-              </details>
+              <p className="text-xs leading-5 text-hoikos-500">
+                Enter ou F2 edita, setas navegam, Tab anda na linha, Delete limpa. Clique no cabeçalho para selecionar a
+                linha ou a coluna inteira. Total da {axisSum.kind === "row" ? `linha ${axisSum.index + 1}` : `coluna ${columnName(axisSum.index)}`}:{" "}
+                <strong className="tabular-nums">{displayValue(axisSum.total)}</strong>
+              </p>
             </TabsContent>
 
             <TabsContent value="leitura" className="mt-4">
@@ -1612,28 +1450,6 @@ export function WorksheetsWorkspace({ query = "" }: { query?: string }) {
         )}
       </CardContent>
     </Card>}
-
-    <Dialog open={!!notaEditando} onOpenChange={(aberto) => { if (!aberto) setNotaEditando(null); }}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Nota em {notaEditando?.key}</DialogTitle>
-          <DialogDescription>Fica no canto da célula e aparece ao passar o mouse. Não entra nas contas.</DialogDescription>
-        </DialogHeader>
-        <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (notaEditando) { salvarNota(notaEditando.key, notaEditando.texto); setNotaEditando(null); } }}>
-          <label htmlFor="nota-da-celula" className="sr-only">Texto da nota</label>
-          <Textarea id="nota-da-celula" autoFocus maxLength={1000} value={notaEditando?.texto ?? ""}
-            onChange={(event) => setNotaEditando((atual) => atual ? { ...atual, texto: event.target.value } : atual)}
-            placeholder="Ex.: preço cotado com o fornecedor em 12/09" className="min-h-28" />
-          <p className="text-right text-xs text-drap-500">{notaEditando?.texto.length ?? 0}/1000</p>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setNotaEditando(null)}>Cancelar</Button>
-            <Button type="submit">Salvar nota</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  </fieldset>;
-}
 
 // O documento aceita os mesmos cálculos: {{=SOMA(A1:A9)}} vira o número já somado.
 function DocumentEditor({ body, cells, onChange, readOnly }: { body: string; cells: SheetCells; onChange: (body: string) => void; readOnly: boolean }) {
