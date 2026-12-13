@@ -68,21 +68,13 @@ export async function PATCH(request: Request, route: RouteContext) {
     requireModulePermission(context, "projects", "edit");
     const { projectId } = await route.params;
     const current = ensureFound(
-      await context.db.prepare("SELECT id, kind, start_date, target_date FROM projects WHERE id = ?1 AND organization_id = ?2")
-        .bind(projectId, context.organization.id).first<{ id: string; kind: string; start_date: string | null; target_date: string | null }>(),
+      await context.db.prepare("SELECT id, start_date, target_date FROM projects WHERE id = ?1 AND organization_id = ?2")
+        .bind(projectId, context.organization.id).first<{ id: string; start_date: string | null; target_date: string | null }>(),
       "Projeto",
     );
     const parsed = updateProjectSchema.safeParse(await jsonBody(request));
     if (!parsed.success) throw validationError(parsed.error.flatten().fieldErrors);
     const data = parsed.data;
-    // Orçamento previsto e vínculo com o centro de custo da Drap são dados de orçamento e de
-    // financeiro. Quem só edita obras não os altera: o vínculo decide onde caem os lançamentos.
-    if (data.budgetCents !== undefined && !context.member.permissions.budgets.edit) {
-      throw new ApiError(403, "budget_permission_required", "Seu perfil não pode alterar o orçamento previsto da obra.");
-    }
-    if (data.externalFinancialCostCenterId !== undefined && !context.member.permissions.finance.edit) {
-      throw new ApiError(403, "finance_permission_required", "Seu perfil não pode alterar o vínculo financeiro da obra.");
-    }
     validatePeriod(data.startDate === undefined ? current.start_date : data.startDate, data.targetDate === undefined ? current.target_date : data.targetDate);
     if (data.clientId !== undefined) await verifyRelation(context.db, "clients", data.clientId, context.organization.id);
     if (data.ownerMemberId !== undefined) await verifyRelation(context.db, "members", data.ownerMemberId, context.organization.id);
