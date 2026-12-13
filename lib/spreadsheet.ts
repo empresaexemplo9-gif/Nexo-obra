@@ -828,11 +828,29 @@ function axisPosition(address: CellAddress, axis: SheetAxis) {
   return axis === "row" ? address.row : address.column;
 }
 
-export function axisTotal(computed: SheetResult, axis: SheetAxis, index: number) {
+/**
+ * Total do eixo, pulando as linhas marcadas para ignorar.
+ *
+ * Sem esse filtro o total somava a PRÓPRIA linha de total: itens de 30 mil com
+ * `=SOMA(...)` no rodapé mostravam 60 mil. Como os dez modelos gravam a linha de total em
+ * `analysis.ignoreRows`, o número aparecia dobrado em qualquer planilha criada por modelo
+ * — e dobrado é um número plausível, que ninguém confere.
+ */
+export function axisTotal(
+  computed: SheetResult,
+  axis: SheetAxis,
+  index: number,
+  ignorarLinhas: readonly number[] = [],
+) {
+  const ignoradas = new Set(ignorarLinhas);
   let total = 0;
   for (const [key, result] of Object.entries(computed)) {
     const address = parseCellKey(key);
     if (!address || axisPosition(address, axis) !== index) continue;
+    // Numa linha selecionada, ignorar a própria linha apagaria o total inteiro; o que se
+    // pula ali é só a coluna de total, que não é marcada. Por isso o filtro vale para a
+    // linha da célula, e só quando o eixo é uma coluna.
+    if (axis === "column" && ignoradas.has(address.row)) continue;
     if (typeof result.value === "number") total += result.value;
   }
   return exact(total);
@@ -858,4 +876,91 @@ export function axisRange(axis: SheetAxis, index: number, until: number) {
   return axis === "row"
     ? `${columnName(0)}${index + 1}:${columnName(until - 1)}${index + 1}`
     : `${columnName(index)}1:${columnName(index)}${until}`;
+}
+
+export type ResumoSelecao = {
+  /** Quantas células a seleção cobre, cheias ou vazias. */
+  celulas: number;
+  preenchidas: number;
+  /** Quantas viraram número — é sobre estas que soma, média, mínimo e máximo falam. */
+  numericas: number;
+  comErro: number;
+  soma: number | null;
+  media: number | null;
+  minimo: number | null;
+  maximo: number | null;
+};
+
+/**
+ * As contas da seleção, para a barra de resumo.
+ *
+ * Responde perguntas que a soma sozinha não responde num orçamento: "quantos itens de
+ * fato têm preço" (a linha esquecida), "qual o preço médio", "qual o maior e o menor
+ * unitário" (o item fora da curva).
+ *
+ * Célula com erro é CONTADA à parte e fica fora das contas. Somar tratando erro como zero
+ * é o defeito que este mesmo arquivo acabou de corrigir em `cellValue`; repeti-lo aqui
+ * devolveria o zero silencioso pela porta da frente.
+ *
+ * `soma`, `media`, `minimo` e `maximo` vêm `null` quando não há número nenhum. Devolver 0
+ * seria pior: zero é um número que a tela exibe sem ninguém desconfiar.
+ */
+export function resumoDaSelecao(computed: SheetResult, chaves: Iterable<string>): ResumoSelecao {
+  let celulas = 0;
+  let preenchidas = 0;
+  let comErro = 0;
+  const numeros: number[] = [];
+
+  for (const chave of chaves) {
+    celulas += 1;
+    const resultado = computed[chave.toUpperCase()];
+    if (!resultado) continue;
+    if (resultado.error) { comErro += 1; preenchidas += 1; continue; }
+    if (resultado.value === null || resultado.value === "") continue;
+    preenchidas += 1;
+    if (typeof resultado.value === "number") numeros.push(resultado.value);
+  }
+
+  if (numeros.length === 0) {
+    return { celulas, preenchidas, numericas: 0, comErro, soma: null, media: null, minimo: null, maximo: null };
+  }
+
+  const soma = exact(numeros.reduce((total, valor) => total + valor, 0));
+  return {
+    celulas,
+    preenchidas,
+    numericas: numeros.length,
+    comErro,
+    soma,
+    media: exact(soma / numeros.length),
+    minimo: Math.min(...numeros),
+    maximo: Math.max(...numeros),
+  };
+}
+
+/** As chaves de um retângulo, da âncora ao foco, em qualquer ordem de arrasto. */
+export function chavesDoRetangulo(ancora: string, foco: string): string[] {
+  const a = parseCellKey(ancora);
+  const b = parseCellKey(foco);
+  if (!a || !b) return [];
+  const chaves: string[] = [];
+  for (let row = Math.min(a.row, b.row); row <= Math.max(a.row, b.row); row += 1) {
+    for (let column = Math.min(a.column, b.column); column <= Math.max(a.column, b.column); column += 1) {
+      chaves.push(cellKey({ column, row }));
+    }
+  }
+  return chaves;
+}
+
+/** `A2:C31 · 30L × 3C` — o rótulo que confirma o que foi marcado antes de somar. */
+export function rotuloDoRetangulo(ancora: string, foco: string): string {
+  const a = parseCellKey(ancora);
+  const b = parseCellKey(foco);
+  if (!a || !b) return "";
+  const inicio = cellKey({ column: Math.min(a.column, b.column), row: Math.min(a.row, b.row) });
+  const fim = cellKey({ column: Math.max(a.column, b.column), row: Math.max(a.row, b.row) });
+  if (inicio === fim) return inicio;
+  const linhas = Math.abs(a.row - b.row) + 1;
+  const colunas = Math.abs(a.column - b.column) + 1;
+  return `${inicio}:${fim} · ${linhas}L × ${colunas}C`;
 }

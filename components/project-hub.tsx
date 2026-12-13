@@ -1,6 +1,9 @@
 "use client";
 
 import { BrandLogo } from "@/components/brand-logo";
+import { LogoDaEmpresa, useCoresDaEmpresa } from "@/components/marca-empresa";
+import type { Ferramenta, MarcaDaEmpresa } from "@/lib/empresa-config";
+import { aplicarMarca, type Marca } from "@/lib/marca";
 import { ProjectEditor } from "@/components/project-editor";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -248,7 +251,7 @@ export function ProjectHub({ projectId }: { projectId: string }) {
               <div className="flex flex-wrap items-center gap-2"><Badge className="border-drap-300/20 bg-drap-300/10 text-drap-100">{project.kind === "work" ? <HardHat /> : <BriefcaseBusiness />}{project.kind === "work" ? "Obra" : "Projeto"}</Badge><StateBadge status={project.status} /><span className="text-xs font-semibold uppercase tracking-[0.18em] text-drap-500">{project.code}</span></div>
               <h1 className="display-heading mt-5 text-5xl sm:text-6xl">{project.name}</h1>
               {session?.member?.permissions.projects.edit && <div className="mt-4"><ProjectEditor project={project} onChanged={load} /></div>}
-              <p className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-hoikos-300"><span className="flex items-center gap-2"><Building2 className="size-4 text-hoikos-300" />{project.clientName ?? "Cliente não informado ou não liberado"}</span><span className="flex items-center gap-2"><UserRound className="size-4 text-hoikos-300" />{project.ownerName ?? "Responsável não definido"}</span></p>
+              <p className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-drap-300"><span className="flex items-center gap-2"><Building2 className="size-4 text-drap-300" />{project.clientName ?? "Cliente não informado ou não liberado"}</span><span className="flex items-center gap-2"><UserRound className="size-4 text-drap-300" />{project.ownerName ?? "Responsável não definido"}</span></p>
             </div>
             <div className="w-full max-w-sm rounded-md border border-white/10 bg-white/[0.06] p-5 backdrop-blur"><div className="flex items-end justify-between"><div><p className="text-xs uppercase tracking-[0.16em] text-drap-500">Avanço da obra</p><p className="metric-number mt-2 text-4xl font-semibold">{project.progressPercent}%</p></div><TargetMark value={project.progressPercent} /></div><Progress value={project.progressPercent} className="mt-5 h-2 bg-white/10 [&_[data-slot=progress-indicator]]:bg-drap-400" /></div>
           </div>

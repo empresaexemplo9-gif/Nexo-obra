@@ -19,9 +19,7 @@ flowchart TD
 
 ## O que já está no código
 
-- Revisão operacional de 20/09/2026: edição de clientes, oportunidades, projetos/obras e tarefas; reabertura e filtros de tarefas; linha do tempo; carga estimada por responsável; cópia de orçamento e proposta imprimível. Carregamento isolado por módulo, validação de datas/dependências e correção de upload. [Inventário, validação e pendências por módulo](docs/REVISAO-PLATAFORMA-2026-09-20.md).
-
-- CAD integrado à Prancheta: linha de comandos, medidas fracionárias e importação NEXO, DXF e DWG (conversão local em WebAssembly, sem configuração externa obrigatória). [Comandos](docs/comandos-cad.md), [escopo implementado e pendências](docs/cad-implementation.md) e [como adicionar um formato](docs/adicionar-formato.md). A página `/formatos` informa a compatibilidade real; o CAD completo 2D/3D da especificação ainda está em implementação.
+As planilhas possuem validação de preenchimento (listas, números, datas e obrigatoriedade), cores condicionais e resumos agrupados com soma, contagem, média, mínimo e máximo, exibidos como tabela ou gráfico de barras/linhas. Configurações são persistidas, ajustadas ao inserir/excluir e incluídas no desfazer/refazer. Valores inválidos impedem salvar também na API.
 
 A grade tem formatação de texto por célula — negrito, itálico, sublinhado, tachado, alinhamento à esquerda/centro/direita, quebra de texto, cor do texto e preenchimento de uma paleta fixa — e mesclagem de células. Também ajusta a largura da coluna pela borda do cabeçalho (ou pelo teclado), fixa até duas colunas à esquerda, sugere funções ao digitar a fórmula, tem formato contábil com negativo em vermelho e imprime (ou salva em PDF) os valores calculados. Formatação e mesclagens acompanham inserir, excluir e ordenar linhas, entram no desfazer e são validadas na API.
 
@@ -547,12 +545,12 @@ CLAUDE.md
 - Conversão de oportunidade em projeto/obra com o cliente existente. **Implementada, com edição do seguimento comercial.**
 - Biblioteca de serviços, insumos e composições. **Concluída para cadastro próprio.**
 - BDI, margem e versões numeradas. **Implementados, com bloqueio após envio e cópia para novo rascunho.**
-- Proposta para impressão/PDF. **Implementada.** Aceite digital do cliente vinculado ao orçamento permanece pendente; registrar aprovação interna não substitui esse aceite.
+- Proposta para impressão/PDF. **Implementada.** Aba Propostas com envio por WhatsApp/e-mail, agendamento, aviso de abertura e aceite digital do cliente na própria proposta. **Implementada.** O aceite aprova o orçamento de origem quando ele estava enviado e grava o valor aceito na obra; em outro estado, nada é forçado e o motivo fica na auditoria.
 - Importação SINAPI dentro da plataforma e renovação automática implementadas para a UF/regime configurados; ativação inicial exige conferência do arquivo real no superadmin. Veja [SINAPI](docs/SINAPI-INTEGRATION.md).
 
 ### Fase 3 — planejamento e obra
 
-- Datas, estimativa, dependência única e linha do tempo. **Implementadas, com recusa de ciclos e vínculos entre projetos.** Recálculo de rede, calendário útil e caminho crítico permanecem pendentes.
+- Datas, estimativa, dependência única e linha do tempo. **Implementadas, com recusa de ciclos e vínculos entre projetos.** Caminho crítico e folga em dias úteis **implementados**; cadastro de feriados e múltiplas predecessoras permanecem pendentes.
 - Diário de obra com fotos, clima, equipe, ocorrências, histórico e relatórios. **Concluído; assinatura do cliente permanece pendente.**
 - Medições, compras, fornecedores e previsto x realizado. **Implementados.**
 - Cronograma físico-financeiro e curva S. **Implementados na central da obra.**

@@ -4,9 +4,13 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRight, Check, CircleAlert, LoaderCircle, Plus, Target } from "lucide-react";
 import { toast } from "sonner";
 
+import { ClientDetail, ClientFormDialog, ClientsList, type ClientRecord } from "@/components/crm/clients-panel";
+import { IndicatorsPanel } from "@/components/crm/indicators-panel";
+import { OpportunityDetail } from "@/components/crm/opportunity-detail";
+import { api, dateTime, errorText, money, type Client, type Member, type Opportunity } from "@/components/crm/shared";
 import { localDateInput } from "@/components/tasks-workspace";
-import { ClientsDirectory } from "@/components/clients-directory";
-import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -25,12 +29,6 @@ import { lerValorBrasileiro } from "@/lib/drap-envelope";
 type ListResult = { opportunities: Opportunity[]; stages: string[]; total?: number; truncated?: boolean };
 type View = { type: "opportunity"; opportunity: Opportunity } | { type: "client"; clientId: string } | null;
 
-function localDate(value: string | null) {
-  if (!value) return "Sem próximo passo";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Sem data" : date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
-}
-
 export function CrmWorkspace({ clients, members, query, canEdit, canConvert = canEdit, onProjectsChanged }: {
   clients: Client[]; members: Member[]; query: string; canEdit: boolean; canConvert?: boolean; onProjectsChanged: () => Promise<void>;
 }) {
@@ -39,9 +37,14 @@ export function CrmWorkspace({ clients, members, query, canEdit, canConvert = ca
   const [cut, setCut] = useState<{ shown: number; total: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [createOpen, setCreateOpen] = useState(false);
-  const [editing, setEditing] = useState<Opportunity | null>(null);
-  const [convert, setConvert] = useState<Opportunity | null>(null);
+  const [stageFilter, setStageFilter] = useState("");
+  const [ownerFilter, setOwnerFilter] = useState("");
+  const [tab, setTab] = useState("funil");
+  const [view, setView] = useState<View>(null);
+  const [clientReload, setClientReload] = useState(0);
+  // Oportunidade com mudança de etapa em andamento: o seletor fica travado até a resposta,
+  // senão duas mudanças rápidas podiam chegar fora de ordem e deixar a etapa anterior.
+  const [moving, setMoving] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<{ editing: Opportunity | null } | null>(null);
   const [convert, setConvert] = useState<Opportunity | null>(null);
@@ -88,8 +91,10 @@ export function CrmWorkspace({ clients, members, query, canEdit, canConvert = ca
     return Array.from(known, ([id, name]) => ({ id, name }));
   }, [members, opportunities]);
 
-  async function createOpportunity(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!canEdit || saving) return; setSaving(true);
+  async function saveOpportunity(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canEdit || saving || !form) return;
+    const editing = form.editing;
     const data = new FormData(event.currentTarget);
     // Texto livre no padrão brasileiro: "85.000,50" é oitenta e cinco mil. Number() lia NaN
     // ou trocava o milhar pelo decimal, e a oportunidade ia para o funil com valor errado.
@@ -99,9 +104,9 @@ export function CrmWorkspace({ clients, members, query, canEdit, canConvert = ca
     const stage = String(data.get("stage") ?? "new");
     setSaving(true);
     try {
-      await api(editing ? `/api/crm/${editing.id}` : "/api/crm", { method: editing ? "PATCH" : "POST", body: JSON.stringify({
-        clientId: data.get("clientId"), title: data.get("title"), stage: data.get("stage"),
-        estimatedValueCents: Math.round(Number(data.get("estimatedValue") || 0) * 100),
+      const saved = await api<{ opportunity: Opportunity }>(editing ? `/api/crm/${editing.id}` : "/api/crm", { method: editing ? "PATCH" : "POST", body: JSON.stringify({
+        clientId: data.get("clientId"), title: data.get("title"), stage,
+        estimatedValueCents: Math.round(estimatedValue * 100),
         probabilityPercent: Number(data.get("probability") || 0),
         ownerMemberId: data.get("ownerMemberId") === "none" ? null : data.get("ownerMemberId"),
         nextAction: data.get("nextAction") || null,
@@ -109,8 +114,10 @@ export function CrmWorkspace({ clients, members, query, canEdit, canConvert = ca
         source: String(data.get("source") ?? "").trim(),
         ...(stage === LOST_STAGE ? { lostReason: String(data.get("lostReason") ?? "").trim() } : {}),
       }) });
-      setCreateOpen(false); toast.success(editing ? "Oportunidade atualizada" : "Oportunidade criada"); await reload();
-    } catch (cause) { toast.error(cause instanceof Error ? cause.message : "Não foi possível criar a oportunidade."); }
+      setForm(null);
+      toast.success(editing ? "Oportunidade atualizada" : "Oportunidade criada");
+      await refresh(saved.opportunity.id);
+    } catch (cause) { toast.error(errorText(cause, editing ? "Não foi possível salvar a oportunidade." : "Não foi possível criar a oportunidade.")); }
     finally { setSaving(false); }
   }
 
@@ -131,7 +138,9 @@ export function CrmWorkspace({ clients, members, query, canEdit, canConvert = ca
   }
 
   async function convertOpportunity(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!convert || !canConvert || saving) return; setSaving(true);
+    event.preventDefault();
+    if (!convert || !canConvert || saving) return;
+    setSaving(true);
     const data = new FormData(event.currentTarget);
     try {
       await api(`/api/crm/${convert.id}`, { method: "POST", body: JSON.stringify({
@@ -222,12 +231,118 @@ export function CrmWorkspace({ clients, members, query, canEdit, canConvert = ca
   const editing = form?.editing ?? null;
 
   return <div className="space-y-5">
-    <div className="hoikos-module-heading flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="eyebrow text-hoikos-600">Comercial</p><h1 className="display-heading mt-2 text-4xl text-hoikos-950">CRM e clientes</h1><p className="mt-2 text-sm text-hoikos-500">Funil persistente, próximos passos e conversão direta em projeto ou obra.</p></div>{canEdit ? <Button onClick={() => { setEditing(null); setCreateOpen(true); }} disabled={!clients.length}><Plus />Nova oportunidade</Button> : null}</div>
-    <ClientsDirectory clients={clients} query={query} canEdit={canEdit} onChanged={onProjectsChanged} />
-    <div className="grid gap-3 sm:grid-cols-3"><Card className="p-5"><p className="text-sm text-hoikos-500">Oportunidades abertas</p><p className="metric-number mt-2 text-2xl font-semibold">{opportunities.filter((item) => item.stage !== "won" && item.stage !== "lost").length}</p></Card><Card className="p-5"><p className="text-sm text-hoikos-500">Valor em aberto</p><p className="metric-number mt-2 text-2xl font-semibold">{money(openValue)}</p></Card><Card className="p-5"><p className="text-sm text-hoikos-500">Valor ponderado</p><p className="metric-number mt-2 text-2xl font-semibold">{money(weighted)}</p></Card></div>
-    {loading ? <Card className="p-8 text-center text-sm text-hoikos-500"><LoaderCircle className="mx-auto mb-3 animate-spin" />Carregando funil…</Card> : error ? <Card className="p-6"><p className="flex items-center gap-2 text-sm text-hoikos-700"><CircleAlert className="size-4" />{error}</p><Button variant="outline" className="mt-4" onClick={() => void reload()}>Tentar novamente</Button></Card> : !opportunities.length ? <Card className="p-8 text-center"><Target className="mx-auto size-8 text-hoikos-500" /><p className="mt-3 font-medium">Nenhuma oportunidade cadastrada</p><p className="mt-1 text-sm text-hoikos-500">Cadastre um cliente e abra a primeira oportunidade real.</p></Card> : <div className="grid gap-4 lg:grid-cols-3 xl:grid-cols-6">{Array.from(labels.entries()).map(([stage, label]) => <section key={stage} className="min-w-0"><div className="mb-2 flex items-center justify-between"><h2 className="text-sm font-semibold">{label}</h2><Badge variant="outline">{filtered.filter((item) => item.stage === stage).length}</Badge></div><div className="space-y-2">{filtered.filter((item) => item.stage === stage).map((item) => <Card key={item.id}><CardContent className="p-4"><p className="font-medium leading-5">{item.title}</p><p className="mt-1 text-xs text-hoikos-500">{item.clientName ?? "Sem cliente"}</p><p className="mt-3 font-semibold">{money(item.estimatedValueCents)}</p><p className="mt-1 text-xs text-hoikos-500">{item.probabilityPercent}% · {item.ownerName ?? "Sem responsável"}</p><p className="mt-3 text-xs leading-5 text-hoikos-600">{item.nextAction || "Sem próximo passo"}<br />{localDate(item.nextActionAt)}</p>{canEdit && !item.wonProjectId ? <div className="mt-3 space-y-2"><Button size="sm" variant="outline" className="w-full" onClick={() => { setEditing(item); setCreateOpen(true); }}>Editar oportunidade</Button><select aria-label={`Etapa de ${item.title}`} value={item.stage} onChange={(event) => void changeStage(item, event.target.value)} className="h-9 w-full rounded-md border border-hoikos-200 bg-white px-2 text-xs">{Array.from(labels.entries()).map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select>{canConvert && item.stage !== "lost" ? <Button size="sm" variant="outline" className="w-full" onClick={() => setConvert(item)}>Converter <ArrowRight /></Button> : null}</div> : item.wonProjectId ? <p className="mt-3 text-xs font-medium text-hoikos-700">Convertida: {item.wonProjectName}</p> : null}</CardContent></Card>)}</div></section>)}</div>}
-    <Dialog open={createOpen} onOpenChange={value => { if (!saving) setCreateOpen(value); }}><DialogContent><DialogHeader><DialogTitle>{editing ? "Editar oportunidade" : "Nova oportunidade"}</DialogTitle><DialogDescription>Registre apenas uma oportunidade comercial real.</DialogDescription></DialogHeader><form key={editing?.id ?? "new"} onSubmit={createOpportunity} className="space-y-4"><Field label="Título" name="title" defaultValue={editing?.title} required /><Choice label="Cliente" name="clientId" defaultValue={editing?.clientId ?? undefined} options={clients.map((client) => ({ value: client.id, label: client.name }))} required /><Choice label="Etapa" name="stage" options={editing ? Array.from(labels, ([value, label]) => ({ value, label })) : defaultStages.filter((stage) => stage.value !== "won" && stage.value !== "lost")} defaultValue={editing?.stage ?? "new"} /><div className="grid gap-4 sm:grid-cols-2"><Field label="Valor estimado (R$)" name="estimatedValue" type="number" defaultValue={editing ? String(editing.estimatedValueCents / 100) : undefined} /><Field label="Probabilidade (%)" name="probability" type="number" defaultValue={editing ? String(editing.probabilityPercent) : undefined} /></div><Choice label="Responsável" name="ownerMemberId" options={[{ value: "none", label: "Sem responsável" }, ...(editing?.ownerMemberId && !members.some(member => member.id === editing.ownerMemberId) ? [{ value: editing.ownerMemberId, label: editing.ownerName ?? "Responsável atual" }] : []), ...members.map((member) => ({ value: member.id, label: member.name }))]} defaultValue={editing?.ownerMemberId ?? "none"} /><Field label="Próximo passo" name="nextAction" defaultValue={editing?.nextAction ?? undefined} /><Field label="Data do próximo passo" name="nextActionAt" type="datetime-local" defaultValue={localDateInput(editing?.nextActionAt ?? null)} /><Button type="submit" className="w-full" disabled={saving}>{saving ? <LoaderCircle className="animate-spin" /> : <Check />}Salvar oportunidade</Button></form></DialogContent></Dialog>
-    <Dialog open={Boolean(convert)} onOpenChange={(open) => { if (!open) setConvert(null); }}><DialogContent><DialogHeader><DialogTitle>Converter sem recadastrar</DialogTitle><DialogDescription>O cliente, responsável e valor seguem para o novo trabalho.</DialogDescription></DialogHeader><form onSubmit={convertOpportunity} className="space-y-4"><Field label="Código do trabalho" name="code" placeholder="ARQ-001" required /><Field label="Nome do projeto/obra" name="projectName" defaultValue={convert?.title} required /><Choice label="Tipo" name="kind" options={[{ value: "project", label: "Projeto" }, { value: "work", label: "Obra" }]} defaultValue="project" /><Field label="Prazo alvo" name="targetDate" type="date" /><Button type="submit" className="w-full" disabled={saving}>{saving ? <LoaderCircle className="animate-spin" /> : <ArrowRight />}Converter</Button></form></DialogContent></Dialog>
+    {view?.type === "opportunity" ? (
+      <OpportunityDetail
+        opportunity={view.opportunity} stageLabels={stageLabels} canEdit={canEdit} canConvert={canConvert} moving={moving === view.opportunity.id}
+        onBack={() => setView(null)} onEdit={() => setForm({ editing: view.opportunity })} onConvert={() => setConvert(view.opportunity)}
+        onDelete={() => setRemoving(view.opportunity)} onMove={(stage) => void moveStage(view.opportunity, stage)} onOpenClient={openClient}
+      />
+    ) : view?.type === "client" ? (
+      <ClientDetail
+        clientId={view.clientId} canEdit={canEdit} reloadKey={clientReload} onBack={() => { setView(null); setTab("clientes"); }}
+        onEdit={(client) => setClientForm({ editing: client })} onDelete={setRemovingClient} onOpenOpportunity={openOpportunity}
+      />
+    ) : (
+      <>
+        <div className="drap-module-heading flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div><p className="eyebrow text-drap-600">Comercial</p><h1 className="display-heading mt-2 text-4xl text-drap-950">CRM e clientes</h1><p className="mt-2 text-sm text-drap-500">Funil, histórico de contatos e conversão direta em projeto ou obra.</p></div>
+          {canEdit ? (
+            <div className="flex flex-col items-start gap-1 sm:items-end">
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" onClick={() => setClientForm({ editing: null })}><Plus />Novo cliente</Button>
+                <Button onClick={() => setForm({ editing: null })} disabled={!clients.length} aria-describedby={clients.length ? undefined : "crm-sem-cliente"}><Plus />Nova oportunidade</Button>
+              </div>
+              {clients.length ? null : <p id="crm-sem-cliente" className="text-xs text-drap-700">Cadastre um cliente para abrir uma oportunidade.</p>}
+            </div>
+          ) : null}
+        </div>
+
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList><TabsTrigger value="funil">Funil</TabsTrigger><TabsTrigger value="clientes">Clientes ({clients.length})</TabsTrigger><TabsTrigger value="indicadores">Indicadores</TabsTrigger></TabsList>
+
+          <TabsContent value="funil" className="space-y-4 pt-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="crm-filtro-responsavel">Responsável</Label>
+                <NativeSelect id="crm-filtro-responsavel" value={ownerFilter} onChange={(event) => { setLoading(true); setOwnerFilter(event.target.value); }}>
+                  <NativeSelectOption value="">Todos</NativeSelectOption>
+                  <NativeSelectOption value="none">Sem responsável</NativeSelectOption>
+                  {ownerOptions.map((owner) => <NativeSelectOption key={owner.id} value={owner.id}>{owner.name}</NativeSelectOption>)}
+                </NativeSelect>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="crm-filtro-etapa">Etapa</Label>
+                <NativeSelect id="crm-filtro-etapa" value={stageFilter} onChange={(event) => { setLoading(true); setStageFilter(event.target.value); }}>
+                  <NativeSelectOption value="">Todas</NativeSelectOption>
+                  {Array.from(stageLabels, ([value, text]) => <NativeSelectOption key={value} value={value}>{text}</NativeSelectOption>)}
+                </NativeSelect>
+              </div>
+            </div>
+            {cut && !loading && !error ? (
+              <Alert><CircleAlert /><AlertDescription>Mostrando {cut.shown} de {cut.total} oportunidades. Filtre por etapa ou responsável para ver as demais; os indicadores consideram todas.</AlertDescription></Alert>
+            ) : null}
+            {funnel}
+          </TabsContent>
+
+          <TabsContent value="clientes" className="pt-3">
+            <ClientsList clients={clients} query={query} canEdit={canEdit} onOpen={openClient} onCreate={() => setClientForm({ editing: null })} />
+          </TabsContent>
+
+          <TabsContent value="indicadores" className="pt-3">
+            {tab === "indicadores" ? <IndicatorsPanel /> : null}
+          </TabsContent>
+        </Tabs>
+      </>
+    )}
+
+    <Dialog open={Boolean(form)} onOpenChange={(open) => { if (!open && !saving) setForm(null); }}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader><DialogTitle>{editing ? "Editar oportunidade" : "Nova oportunidade"}</DialogTitle><DialogDescription>Registre apenas uma oportunidade comercial real.</DialogDescription></DialogHeader>
+        {form ? <OpportunityForm key={editing?.id ?? "nova"} editing={editing} clients={clients} members={members} stageLabels={stageLabels} saving={saving} onSubmit={saveOpportunity} /> : null}
+      </DialogContent>
+    </Dialog>
+
+    <Dialog open={Boolean(convert)} onOpenChange={(open) => { if (!open && !saving) setConvert(null); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Converter sem recadastrar</DialogTitle><DialogDescription>O cliente, responsável e valor seguem para o novo trabalho.</DialogDescription></DialogHeader>
+        <form key={convert?.id ?? "nenhuma"} onSubmit={convertOpportunity} className="space-y-4">
+          <Field label="Código do trabalho" name="code" placeholder="ARQ-001" required />
+          <Field label="Nome do projeto/obra" name="projectName" defaultValue={convert?.title} required />
+          <Choice label="Tipo" name="kind" options={[{ value: "project", label: "Projeto" }, { value: "work", label: "Obra" }]} defaultValue="project" />
+          <Field label="Prazo alvo" name="targetDate" type="date" />
+          <Button type="submit" className="w-full" disabled={saving}>{saving ? <LoaderCircle className="animate-spin" /> : <ArrowRight />}Converter</Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog open={Boolean(losing)} onOpenChange={(open) => { if (!open && !moving) setLosing(null); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Marcar como perdida</DialogTitle><DialogDescription>{losing?.title}. O motivo entra nos indicadores de perda.</DialogDescription></DialogHeader>
+        <form key={losing?.id ?? "nenhuma"} className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (losing) void moveStage(losing, LOST_STAGE, String(new FormData(event.currentTarget).get("lostReason") ?? "").trim()); }}>
+          <div className="space-y-1.5"><Label htmlFor="crm-motivo-perda">Motivo da perda</Label><Textarea id="crm-motivo-perda" name="lostReason" required minLength={3} maxLength={800} rows={3} placeholder="Ex.: preço, prazo, fechou com outra empresa" /></div>
+          <Button type="submit" className="w-full" disabled={moving !== null}>{moving ? <LoaderCircle className="animate-spin" /> : <Check />}Marcar como perdida</Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+
+    <AlertDialog open={Boolean(removing)} onOpenChange={(open) => { if (!open && !saving) setRemoving(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader><AlertDialogTitle>Excluir oportunidade?</AlertDialogTitle><AlertDialogDescription>“{removing?.title}” e o histórico de contatos dela serão apagados. Não dá para desfazer.</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogFooter><AlertDialogCancel disabled={saving}>Cancelar</AlertDialogCancel><AlertDialogAction disabled={saving} onClick={(event) => { event.preventDefault(); void removeOpportunity(); }}>Excluir oportunidade</AlertDialogAction></AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+
+    <AlertDialog open={Boolean(removingClient)} onOpenChange={(open) => { if (!open && !saving) setRemovingClient(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader><AlertDialogTitle>Excluir cliente?</AlertDialogTitle><AlertDialogDescription>“{removingClient?.name}” só pode ser excluído se não tiver projetos, oportunidades, propostas ou cobranças. Não dá para desfazer.</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogFooter><AlertDialogCancel disabled={saving}>Cancelar</AlertDialogCancel><AlertDialogAction disabled={saving} onClick={(event) => { event.preventDefault(); void removeClient(); }}>Excluir cliente</AlertDialogAction></AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+
+    <ClientFormDialog
+      open={Boolean(clientForm)} editing={clientForm?.editing ?? null} onClose={() => setClientForm(null)}
+      onSaved={async () => { await onProjectsChanged(); setClientReload((key) => key + 1); await reload(); }}
+    />
   </div>;
 }
 
@@ -275,7 +390,12 @@ function OpportunityForm({ editing, clients, members, stageLabels, saving, onSub
 }
 
 function Field({ label, name, type = "text", required, placeholder, defaultValue }: { label: string; name: string; type?: string; required?: boolean; placeholder?: string; defaultValue?: string }) {
-  return <div><label htmlFor={`crm-${name}`} className="mb-1.5 block text-sm font-medium">{label}</label><Input id={`crm-${name}`} name={name} type={type} step={type === "number" ? (name === "estimatedValue" ? "0.01" : "1") : undefined} min={type === "number" ? 0 : undefined} max={name === "probability" ? 100 : undefined} required={required} placeholder={placeholder} defaultValue={defaultValue} /></div>;
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={`crm-${name}`}>{label}</Label>
+      <Input id={`crm-${name}`} name={name} type={type} step={type === "number" ? "1" : undefined} inputMode={name === "estimatedValue" ? "decimal" : undefined} min={type === "number" ? 0 : undefined} max={name === "probability" ? 100 : undefined} required={required} placeholder={placeholder} defaultValue={defaultValue} />
+    </div>
+  );
 }
 
 function Choice({ label, name, options, required, defaultValue }: { label: string; name: string; options: { value: string; label: string }[]; required?: boolean; defaultValue?: string }) {

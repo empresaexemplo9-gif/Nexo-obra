@@ -1,6 +1,7 @@
 "use client";
 
 import { BrandLogo, type BrandVariant } from "@/components/brand-logo";
+import { aplicarMarca, MARCAS, type Marca } from "@/lib/marca";
 import { TeamWorkload } from "@/components/team-workload";
 import { TasksWorkspace } from "@/components/tasks-workspace";
 import Link from "next/link";
@@ -419,10 +420,10 @@ function Workspace({ session, reloadSession, refreshSession }: { session: Sessio
     const isLatest = startRequest();
     await Promise.resolve(); setLoading(true);
       const [clientData, projectData, taskData, memberData] = await Promise.allSettled([
-        canView("crm") ? requestJson<{ clients: Client[] }>("/api/clients") : Promise.resolve({ clients: [] }),
-        canView("projects") ? requestJson<{ projects: Project[] }>("/api/projects") : Promise.resolve({ projects: [] }),
-        canView("tasks") || canView("schedule") ? requestJson<{ tasks: Task[] }>(canView("tasks") ? "/api/tasks" : "/api/schedule") : Promise.resolve({ tasks: [] }),
-        canView("team") ? requestJson<{ members: Member[] }>("/api/members") : Promise.resolve({ members: [] }),
+        podeLer("crm") ? requestJson<{ clients: Client[] }>("/api/clients") : Promise.resolve({ clients: [] }),
+        podeLer("projects") ? requestJson<{ projects: Project[] }>("/api/projects") : Promise.resolve({ projects: [] }),
+        podeLer("tasks") || podeLer("schedule") ? requestJson<{ tasks: Task[] }>(podeLer("tasks") ? "/api/tasks" : "/api/schedule") : Promise.resolve({ tasks: [] }),
+        podeLer("team") ? requestJson<{ members: Member[] }>("/api/members") : Promise.resolve({ members: [] }),
       ]);
       if (!isLatest()) return;
       setClients(clientData.status === "fulfilled" ? clientData.value.clients : []);
@@ -434,12 +435,15 @@ function Workspace({ session, reloadSession, refreshSession }: { session: Sessio
         if (result.status === "rejected") errors[key] = result.reason instanceof Error ? result.reason.message : "Não foi possível carregar os dados.";
       }
       setLoadErrors(errors); setLoading(false);
-  }, [canView, startRequest]);
+  }, [podeLer, startRequest]);
   useEffect(() => { const timer = window.setTimeout(() => { void loadData(); }, 0); return () => window.clearTimeout(timer); }, [loadData, session.organization?.id]);
   useEffect(() => { if (!canView(activeModule)) { const first = (["overview", "projects", "works", "budgets", "proposals", "purchases", "schedule", "diary", "portal", "crm", "finance", "team", "tasks", "files", "prancheta", "documentos", "studio", "layout", "comunicacao", "usage", "sheets", "reminders", "marca"] as ModuleId[]).find(canView); const timer = window.setTimeout(() => { if (first) setActiveModule(first); }, 0); return () => window.clearTimeout(timer); } }, [activeModule, canView]);
 
   async function switchOrganization(organizationId: string) { try { await requestJson("/api/session", { method: "POST", body: JSON.stringify({ organizationId }) }); await reloadSession(); } catch (cause) { toast.error(cause instanceof Error ? cause.message : "Não foi possível trocar de empresa."); } }
-  function openCreate(kind: CreateKind) { setQuickKind(kind); setQuickOpen(true); }
+  // "Nova obra" abre o formulário já como obra: antes vinha como projeto e a obra criada
+  // aparecia em Projetos, com a tela de Obras continuando vazia.
+  const [quickProjectKind, setQuickProjectKind] = useState<"project" | "work">("project");
+  function openCreate(kind: CreateKind, projectKind: "project" | "work" = "project") { setQuickKind(kind); setQuickProjectKind(projectKind); setQuickOpen(true); }
   const completeTask = useCallback(async (task: Task) => { if (!canEdit("tasks")) return; try { await requestJson(`/api/tasks/${task.id}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) }); toast.success("Tarefa concluída"); await loadData(); } catch (cause) { toast.error(cause instanceof Error ? cause.message : "Não foi possível concluir a tarefa."); } }, [canEdit, loadData]);
   async function logoutMaintenance() { await requestJson("/api/maintenance/session", { method: "DELETE" }).catch(() => undefined); window.location.assign("/manutencao"); }
   async function logoutAccount() { await requestJson("/api/auth/session", { method: "DELETE" }).catch(() => undefined); window.location.assign("/"); }
@@ -472,12 +476,12 @@ function Workspace({ session, reloadSession, refreshSession }: { session: Sessio
   ] satisfies { label: string; items: { id: ModuleId; label: string; icon: LucideIcon; badge?: number }[] }[]).map((section) => ({ ...section, items: section.items.filter((item) => canView(item.id)) })).filter((section) => section.items.length);
 
   const dependencies: Partial<Record<ModuleId, (keyof typeof loadErrors)[]>> = {
-    overview: ["clients", "projects", "tasks", "members"], projects: ["projects"], works: ["projects"],
+    overview: [], projects: ["projects"], works: ["projects"],
     crm: ["clients"], tasks: ["tasks"], schedule: ["tasks"], team: ["members", "tasks"],
-    files: ["projects"], studio: ["projects"], finance: ["projects"], budgets: ["projects"],
+    files: ["projects"], prancheta: ["projects"], documentos: ["projects"], studio: ["projects"], layout: ["projects"], finance: ["projects"], budgets: ["projects"], purchases: ["projects"], proposals: ["projects", "clients"],
   };
   const error = (dependencies[activeModule] ?? []).map(key => loadErrors[key]).filter(Boolean).join(" ");
-  const content = loading ? <Card><Empty className="min-h-72 border-0"><LoaderCircle className="size-7 animate-spin text-hoikos-600" /><p className="text-sm text-hoikos-500">Carregando dados da empresa…</p></Empty></Card> : error ? <HonestEmpty icon={CircleAlert} title="Não foi possível carregar" description={error} action={loadData} actionLabel="Tentar novamente" /> : (() => {
+  const content = !canView(activeModule) ? <HonestEmpty icon={ShieldCheck} title="Nenhuma ferramenta liberada" description="Esta empresa ainda não tem ferramentas disponíveis para o seu acesso. Fale com o administrador da plataforma." /> : loading ? <Card><Empty className="min-h-72 border-0"><LoaderCircle className="size-7 animate-spin text-drap-600" /><p className="text-sm text-drap-500">Carregando dados da empresa…</p></Empty></Card> : error ? <HonestEmpty icon={CircleAlert} title="Não foi possível carregar" description={error} action={loadData} actionLabel="Tentar novamente" /> : (() => {
     if (activeModule === "overview") {
       const openTasks = tasks.filter((task) => task.status !== "done")
         .sort((a, b) => (a.dueAt ? new Date(a.dueAt).getTime() : Infinity) - (b.dueAt ? new Date(b.dueAt).getTime() : Infinity));
@@ -511,13 +515,18 @@ function Workspace({ session, reloadSession, refreshSession }: { session: Sessio
         </div>
       </div>;
     }
-    if (activeModule === "projects" || activeModule === "works") { const filtered = projects.filter((project) => activeModule === "works" ? project.kind === "work" : project.kind === "project"); return <div className="space-y-5"><PageIntro module={activeModule} action={canEdit("projects") ? () => openCreate("project") : undefined} actionLabel={activeModule === "works" ? "Nova obra" : "Novo projeto"} />{filtered.length ? <ProjectTable projects={filtered} query={query} /> : <HonestEmpty icon={activeModule === "works" ? Building2 : FolderKanban} title={activeModule === "works" ? "Nenhuma obra cadastrada" : "Nenhum projeto cadastrado"} description="Cadastre o primeiro trabalho real desta empresa." action={canEdit("projects") ? () => openCreate("project") : undefined} actionLabel={activeModule === "works" ? "Cadastrar obra" : "Cadastrar projeto"} />}</div>; }
-    if (activeModule === "crm") return <CrmWorkspace clients={clients} members={members.map((member) => ({ id: member.id, name: member.name }))} query={query} canEdit={canEdit("crm")} canConvert={canEdit("projects")} onProjectsChanged={loadData} />;
+    if (activeModule === "projects" || activeModule === "works") { const filtered = projects.filter((project) => activeModule === "works" ? project.kind === "work" : project.kind === "project"); return <div className="space-y-5"><PageIntro module={activeModule} action={canEdit("projects") ? () => openCreate("project", activeModule === "works" ? "work" : "project") : undefined} actionLabel={activeModule === "works" ? "Nova obra" : "Novo projeto"} />{filtered.length ? <ProjectTable projects={filtered} query={query} /> : <HonestEmpty icon={activeModule === "works" ? Building2 : FolderKanban} title={activeModule === "works" ? "Nenhuma obra cadastrada" : "Nenhum projeto cadastrado"} description="Cadastre o primeiro trabalho real desta empresa." action={canEdit("projects") ? () => openCreate("project", activeModule === "works" ? "work" : "project") : undefined} actionLabel={activeModule === "works" ? "Cadastrar obra" : "Cadastrar projeto"} />}</div>; }
+    if (activeModule === "crm") return <CrmWorkspace key={session.organization?.id} clients={clients} members={members.map((member) => ({ id: member.id, name: member.name }))} query={query} canEdit={canEdit("crm")} canConvert={canEdit("projects")} onProjectsChanged={loadData} />;
     if (activeModule === "schedule") return <ScheduleWorkspace projects={projects} tasks={tasks} query={query} canEdit={canEdit("schedule") && canEdit("tasks")} onChanged={loadData} />;
-    if (activeModule === "files") return <FilesWorkspace projects={projects} query={query} canEdit={canEdit("files")} />;
-    if (activeModule === "studio") return <div className="space-y-5"><PageIntro module="studio" /><PranchetaWorkspace key={session.organization?.id} projects={projects} query={query} canEdit={canEdit("studio")} /></div>;
+    if (activeModule === "files") return <FilesWorkspace key={session.organization?.id} projects={projects} query={query} canEdit={canEdit("files")} />;
+    if (activeModule === "documentos") return <DocumentosWorkspace key={session.organization?.id} projects={projects} canEdit={canEdit("documentos")} />;
+    if (activeModule === "prancheta") return <PranchetaWorkspace key={session.organization?.id} projects={projects} query={query} canEdit={canEdit("prancheta")} />;
+    if (activeModule === "studio") return <div className="space-y-5"><PageIntro module="studio" /><EditorCadWorkspace key={session.organization?.id} projects={projects} query={query} canEdit={canEdit("studio")} /></div>;
+    if (activeModule === "layout") return <LayoutWorkspace key={session.organization?.id} projects={projects} query={query} canEdit={canEdit("layout")} empresa={session.organization?.name ?? ""} />;
+    if (activeModule === "comunicacao") return <ComunicacaoWorkspace key={session.organization?.id} canUseLibrary={canView("prancheta")} onUnread={setUnreadMessages} />;
     if (activeModule === "tasks") return <TasksWorkspace tasks={tasks} members={members} query={query} canEdit={canEdit("tasks")} onCreate={() => openCreate("task")} onChanged={loadData} />;
-    if (activeModule === "team") return <div className="space-y-5"><PageIntro module="team" />{canView("tasks") && <TeamWorkload members={members} tasks={tasks} />}<TeamAccessManager members={members} canManage={podeAdministrarEmpresa(session.member?.role) && canEdit("team")} /></div>;
+    if (activeModule === "marca") return <div className="space-y-5"><PageIntro module="marca" /><IdentidadeVisual key={`${session.organization?.id}-${session.branding?.revision ?? 0}`} marca={session.branding} empresa={session.organization?.name ?? ""} onSaved={refreshSession} /></div>;
+    if (activeModule === "team") return <div className="space-y-5"><PageIntro module="team" />{canView("tasks") && <TeamWorkload members={members} tasks={tasks} />}<TeamAccessManager key={session.organization?.id} currentMemberId={session.member?.id} members={members} canManage={podeAdministrarEmpresa(session.member?.role) && canEdit("team")} canResetOwner={session.authMethod === "superadmin"} currentRole={session.member?.role ?? ""} currentPermissions={session.member?.permissions} canCreateAccounts={Boolean(session.member?.canCreateAccounts)} enabledModules={session.organization?.enabledModules} onMembersChanged={loadData} /></div>;
     if (activeModule === "finance") return <FinanceWorkspace key={session.organization?.id} projects={projects} query={query} canEdit={canEdit("finance")} canManageConnection={podeAdministrarEmpresa(session.member?.role) && canEdit("finance")} onProjectsChanged={loadData} />;
     if (activeModule === "proposals") return <div className="space-y-5"><PageIntro module="proposals" /><ProposalsWorkspace key={session.organization?.id} projects={projects} clients={clients} query={query} canEdit={canEdit("proposals")} organizationName={session.organization?.name ?? ""} timezone={session.organization?.timezone ?? "America/Sao_Paulo"} /></div>;
     if (activeModule === "purchases") return <ComprasWorkspace key={session.organization?.id} projects={projects} query={query} canEdit={canEdit("purchases")} />;
