@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, CircleAlert, LoaderCircle, Mail, Phone, ShoppingCart, SlidersHorizontal } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, CircleAlert, LoaderCircle, Mail, Phone, ShoppingCart, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -41,6 +41,7 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
 }) {
   const [local, setLocal] = useState("");
   const [movimento, setMovimento] = useState<{ kind: "entrada" | "baixa"; productId?: string; location?: string } | null>(null);
+  const [transferir, setTransferir] = useState<{ productId?: string; from?: string } | null>(null);
   const [ajuste, setAjuste] = useState<{ productId?: string; location?: string; minimum?: number | null } | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [chave, setChave] = useState(() => crypto.randomUUID());
@@ -81,6 +82,27 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
       toast.success(movimento.kind === "entrada" ? "Entrada registrada" : "Baixa registrada");
       setMovimento(null); setChave(crypto.randomUUID()); await onAlterado();
     } catch (causa) { toast.error(mensagem(causa, "Não foi possível registrar o movimento.")); }
+    finally { setSalvando(false); }
+  }
+
+  async function registrarTransferencia(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!transferir || salvando) return;
+    const d = new FormData(event.currentTarget);
+    const quantity = lerQuantidade(String(d.get("quantidade") ?? ""));
+    if (quantity === null) { toast.error("Informe a quantidade, maior que zero."); return; }
+    const from = String(d.get("origem") ?? "central"); const to = String(d.get("destino") ?? "");
+    if (!to || from === to) { toast.error("Escolha um destino diferente da origem."); return; }
+    setSalvando(true);
+    try {
+      // A mesma chave acompanha o formulário até dar certo: reenviar não transfere duas vezes.
+      await api("/api/compras/estoque/transferencias", { method: "POST", body: JSON.stringify({
+        clientKey: chave, productId: String(d.get("produto") ?? ""), from, to, quantity,
+        occurredOn: String(d.get("data") || "") || undefined, note: String(d.get("nota") ?? ""),
+      }) });
+      toast.success("Transferência registrada");
+      setTransferir(null); setChave(crypto.randomUUID()); await onAlterado();
+    } catch (causa) { toast.error(mensagem(causa, "Não foi possível registrar a transferência.")); }
     finally { setSalvando(false); }
   }
 
@@ -126,6 +148,7 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
           {canEdit ? <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!produtos.length} onClick={() => setMovimento({ kind: "entrada", location: local || undefined })}><ArrowDownToLine />Entrada</Button>
             <Button size="sm" variant="outline" disabled={!dados.balances.some((b) => b.balance > 0)} onClick={() => setMovimento({ kind: "baixa", location: local || undefined })}><ArrowUpFromLine />Baixa</Button>
+            <Button size="sm" variant="outline" disabled={!dados.balances.some((b) => b.balance > 0) || locais.length < 2} onClick={() => setTransferir({ from: local || undefined })}><ArrowLeftRight />Transferir</Button>
             <Button size="sm" variant="ghost" disabled={!produtos.length} onClick={() => setAjuste({ location: local || undefined })}><SlidersHorizontal />Mínimo</Button>
           </div> : null}
         </div>
@@ -157,6 +180,7 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
               {canEdit ? <TableCell><div className="flex justify-end gap-1">
                 <Button size="sm" variant="ghost" aria-label={`Entrada de ${s.productName} em ${s.locationName}`} onClick={() => setMovimento({ kind: "entrada", productId: s.productId, location: s.location })}><ArrowDownToLine /></Button>
                 <Button size="sm" variant="ghost" aria-label={`Baixa de ${s.productName} em ${s.locationName}`} disabled={s.balance <= 0} onClick={() => setMovimento({ kind: "baixa", productId: s.productId, location: s.location })}><ArrowUpFromLine /></Button>
+                <Button size="sm" variant="ghost" aria-label={`Transferir ${s.productName} de ${s.locationName}`} disabled={s.balance <= 0 || locais.length < 2} onClick={() => setTransferir({ productId: s.productId, from: s.location })}><ArrowLeftRight /></Button>
                 <Button size="sm" variant="ghost" aria-label={`Estoque mínimo de ${s.productName} em ${s.locationName}`} onClick={() => setAjuste({ productId: s.productId, location: s.location, minimum: s.minimum })}><SlidersHorizontal /></Button>
               </div></TableCell> : null}
             </TableRow>)}</TableBody>
@@ -178,10 +202,10 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
         </TableRow></TableHeader>
         <TableBody>{mov.ordenadas.map((m) => <TableRow key={m.id}>
           <TableCell className="whitespace-nowrap">{dataCurta(m.occurredOn)}</TableCell>
-          <TableCell className="whitespace-normal">{m.productName}{local ? null : <span className="block text-xs text-drap-500 sm:hidden">{m.locationName}</span>}<span className="block text-xs text-drap-500 md:hidden">{m.requestCode ?? (m.kind === "entrada" ? "Entrada manual" : "Baixa")}{m.note ? ` · ${m.note}` : ""}</span></TableCell>
+          <TableCell className="whitespace-normal">{m.productName}{local ? null : <span className="block text-xs text-drap-500 sm:hidden">{m.locationName}</span>}<span className="block text-xs text-drap-500 md:hidden">{m.requestCode ?? origemDoMovimento(m)}{m.note ? ` · ${m.note}` : ""}</span></TableCell>
           {local ? null : <TableCell className="hidden whitespace-normal text-sm sm:table-cell">{m.locationName}</TableCell>}
           <TableCell className={`text-right tabular-nums ${m.kind === "baixa" ? "text-drap-700" : "font-medium text-drap-950"}`}>{m.kind === "entrada" ? "+" : "−"}{numero(Math.abs(m.quantity))} {m.unit}{m.unitCostCents !== null ? <span className="block text-xs text-drap-500">{dinheiro(m.unitCostCents)}/{m.unit}</span> : null}</TableCell>
-          <TableCell className="hidden whitespace-normal text-xs text-drap-600 md:table-cell">{m.requestId ? <button type="button" className="underline underline-offset-2" onClick={() => onAbrirPedido(m.requestId!)}>{m.requestCode}</button> : m.kind === "entrada" ? "Entrada manual" : "Baixa"}{m.note ? ` · ${m.note}` : ""}<span className="block text-drap-500">{m.authorName}</span></TableCell>
+          <TableCell className="hidden whitespace-normal text-xs text-drap-600 md:table-cell">{m.requestId ? <button type="button" className="underline underline-offset-2" onClick={() => onAbrirPedido(m.requestId!)}>{m.requestCode}</button> : origemDoMovimento(m)}{m.note ? ` · ${m.note}` : ""}<span className="block text-drap-500">{m.authorName}</span></TableCell>
         </TableRow>)}</TableBody>
       </Table></div>}</CardContent>
     </Card>
@@ -202,6 +226,22 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
       </DialogContent>
     </Dialog>
 
+    <Dialog open={transferir !== null} onOpenChange={(aberto) => { if (!aberto && !salvando) setTransferir(null); }}>
+      <DialogContent className="sm:max-w-xl"><DialogHeader><DialogTitle>Transferir material</DialogTitle><DialogDescription>Leva material de um local para outro. Sai da origem e entra no destino no mesmo registro; não passa do saldo da origem.</DialogDescription></DialogHeader>
+        {transferir ? <form key={`${transferir.productId}-${transferir.from}`} onSubmit={(e) => void registrarTransferencia(e)} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Escolha id="transferir-produto" name="produto" label="Material" defaultValue={transferir.productId ?? ""} required options={[{ value: "", label: "Escolha o material…" }, ...produtos.map((p) => ({ value: p.id, label: `${p.name} (${p.unit})` }))]} />
+            <CampoTexto id="transferir-quantidade" name="quantidade" label="Quantidade" inputMode="decimal" required ajuda={transferir.productId ? `Saldo na origem: ${numero(saldoEscolhido(transferir.productId, transferir.from)?.balance ?? 0)} ${saldoEscolhido(transferir.productId, transferir.from)?.unit ?? ""}` : undefined} />
+            <Escolha id="transferir-origem" name="origem" label="De" defaultValue={transferir.from ?? "central"} options={locais} />
+            <Escolha id="transferir-destino" name="destino" label="Para" defaultValue="" required options={[{ value: "", label: "Escolha o destino…" }, ...locais]} />
+            <CampoTexto id="transferir-data" name="data" label="Data" type="date" />
+          </div>
+          <CampoArea id="transferir-nota" name="nota" label="Observação" maxLength={500} />
+          <Button type="submit" className="w-full" disabled={salvando}>{salvando ? <LoaderCircle className="animate-spin" /> : <ArrowLeftRight />}Registrar transferência</Button>
+        </form> : null}
+      </DialogContent>
+    </Dialog>
+
     <Dialog open={ajuste !== null} onOpenChange={(aberto) => { if (!aberto && !salvando) setAjuste(null); }}>
       <DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Estoque mínimo</DialogTitle><DialogDescription>Abaixo deste saldo o material entra em Atenção e nos lembretes do dia. Zero desliga o aviso.</DialogDescription></DialogHeader>
         {ajuste ? <form key={`${ajuste.productId}-${ajuste.location}`} onSubmit={(e) => void salvarMinimo(e)} className="space-y-4">
@@ -214,6 +254,8 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
     </Dialog>
   </div>;
 }
+
+const origemDoMovimento = (m: Movimento) => m.source === "transferencia" ? (m.kind === "entrada" ? "Transferência recebida" : "Transferência enviada") : m.kind === "entrada" ? "Entrada manual" : "Baixa";
 
 /** Quanto do mínimo o saldo cobre: barra curta com o número, para achar o que acaba primeiro. */
 function Cobertura({ saldo, minimo }: { saldo: number; minimo: number }) {

@@ -17,6 +17,7 @@ const estoque = await h.load("/app/api/compras/estoque/route.ts");
 const movimentos = await h.load("/app/api/compras/estoque/movimentos/route.ts");
 const minimos = await h.load("/app/api/compras/estoque/minimos/route.ts");
 const lembretes = await h.load("/app/api/reminders/route.ts");
+const transferencias = await h.load("/app/api/compras/estoque/transferencias/route.ts");
 
 beforeEach(() => h.reset());
 after(() => h.close());
@@ -127,4 +128,63 @@ test("estoque é da empresa e do perfil: outra empresa e leitura não movimentam
   assert.equal((await mover({ kind: "entrada", productId: cimento.id, location: "central", quantity: 1 }, "owner-b", orgB)).status, 400, "produto de outra empresa");
   assert.equal((await mover({ kind: "entrada", productId: cimento.id, location: "p-b", quantity: 1 })).status, 400, "obra de outra empresa");
   assert.equal((await ler("owner-b", orgB)).body.balances.length, 0);
+});
+
+// ── Transferência entre locais ───────────────────────────────────────────────────────
+const transferir = (corpo, user = "owner", org = orgA) => post(transferencias, user, "/api/compras/estoque/transferencias", { clientKey: crypto.randomUUID(), ...corpo }, {}, org);
+const saldoEm = async (productId, location) => (await ler()).body.balances.find((b) => b.productId === productId && b.location === location)?.balance ?? 0;
+
+test("transferência tira da origem e põe no destino, com o custo médio da origem", async () => {
+  const { cimento } = await base();
+  await mover({ kind: "entrada", productId: cimento.id, location: "central", quantity: 10, unitCostCents: 3000 });
+  await mover({ kind: "entrada", productId: cimento.id, location: "central", quantity: 30, unitCostCents: 4000 });
+  const feita = await transferir({ productId: cimento.id, from: "central", to: "p-a", quantity: 12.5 });
+  assert.equal(feita.status, 201);
+  assert.equal(feita.body.fromBalance, 27.5);
+  assert.equal(feita.body.toBalance, 12.5);
+  assert.equal(await saldoEm(cimento.id, "central"), 27.5);
+  assert.equal(await saldoEm(cimento.id, "p-a"), 12.5);
+  const linhas = h.db.sqlite.prepare("SELECT kind, quantity, unit_cost_cents, source, project_id FROM stock_movements WHERE source = 'transferencia' ORDER BY quantity").all();
+  // (10 × 30,00 + 30 × 40,00) ÷ 40 = 37,50
+  assert.deepEqual(linhas.map((l) => ({ ...l })), [
+    { kind: "baixa", quantity: -12.5, unit_cost_cents: 3750, source: "transferencia", project_id: null },
+    { kind: "entrada", quantity: 12.5, unit_cost_cents: 3750, source: "transferencia", project_id: "p-a" },
+  ]);
+  assert.equal(h.db.sqlite.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'stock.transferencia'").get().n, 1);
+});
+
+test("transferência acima do saldo não grava nenhuma das duas pontas", async () => {
+  const { cimento } = await base();
+  await mover({ kind: "entrada", productId: cimento.id, location: "central", quantity: 5 });
+  const recusada = await transferir({ productId: cimento.id, from: "central", to: "p-a", quantity: 6 });
+  assert.equal(recusada.status, 409);
+  assert.equal(recusada.body.code, "insufficient_stock");
+  assert.equal(h.db.sqlite.prepare("SELECT COUNT(*) AS n FROM stock_movements WHERE source = 'transferencia'").get().n, 0);
+  assert.equal(h.db.sqlite.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'stock.transferencia'").get().n, 0);
+  assert.equal(await saldoEm(cimento.id, "p-a"), 0);
+});
+
+test("reenviar a mesma transferência não move o material duas vezes", async () => {
+  const { cimento } = await base();
+  await mover({ kind: "entrada", productId: cimento.id, location: "central", quantity: 10 });
+  const corpo = { clientKey: crypto.randomUUID(), productId: cimento.id, from: "central", to: "p-a", quantity: 4 };
+  const primeira = await transferir(corpo);
+  const segunda = await transferir(corpo);
+  assert.equal(primeira.status, 201);
+  assert.equal(segunda.body.replayed, true);
+  assert.equal(segunda.body.id, primeira.body.id);
+  assert.equal(await saldoEm(cimento.id, "central"), 6);
+  assert.equal(await saldoEm(cimento.id, "p-a"), 4);
+});
+
+test("transferência recusa obra de outra empresa, mesmo local e quem só lê", async () => {
+  const { cimento } = await base();
+  await mover({ kind: "entrada", productId: cimento.id, location: "central", quantity: 10 });
+  assert.equal((await transferir({ productId: cimento.id, from: "central", to: "p-b", quantity: 1 })).status, 400, "p-b é da empresa B");
+  assert.equal((await transferir({ productId: cimento.id, from: "p-b", to: "central", quantity: 1 })).status, 400);
+  assert.equal((await transferir({ productId: cimento.id, from: "central", to: "central", quantity: 1 })).status, 400);
+  assert.equal((await transferir({ productId: cimento.id, from: "central", to: "p-b", quantity: 1 }, "owner-b", orgB)).status, 400, "produto da empresa A não existe para a B");
+  h.member("leitor", orgA, "Só Leitura", "member", permissions({ purchases: { view: true, edit: false } }));
+  assert.equal((await transferir({ productId: cimento.id, from: "central", to: "p-a", quantity: 1 }, "leitor")).status, 403);
+  assert.equal(await saldoEm(cimento.id, "central"), 10);
 });
