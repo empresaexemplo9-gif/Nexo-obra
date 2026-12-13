@@ -49,7 +49,7 @@ export async function POST(request: Request) {
       const budget = ensureFound(await db.prepare("SELECT id, project_id FROM budget_versions WHERE id = ?1 AND organization_id = ?2")
         .bind(data.budgetVersionId, organization.id).first<{ id: string; project_id: string | null }>(), "Orçamento");
       projectId = budget.project_id ?? projectId;
-      const rows = await db.prepare("SELECT description, unit, quantity, unit_price_cents FROM budget_items WHERE budget_version_id = ?1 ORDER BY sort_order")
+      const rows = await db.prepare("SELECT description, unit, quantity, unit_price_cents FROM budget_items WHERE budget_version_id = ?1 AND kind = 'item' ORDER BY sort_order")
         .bind(budget.id).all<{ description: string; unit: string; quantity: number; unit_price_cents: number }>();
       items = rows.results.map((row) => ({
         id: newId(), description: row.description.slice(0, 500), unit: (row.unit || "un").slice(0, 20),

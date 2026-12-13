@@ -17,7 +17,7 @@ const sources = {
     headers: ["Código", "Descrição", "Unidade", "Quantidade", "Custo unitário", "Preço unitário", "Total"],
     sql: `SELECT i.code, i.description, i.unit, i.quantity, i.unit_cost_cents, i.unit_price_cents
           FROM budget_items i INNER JOIN budget_versions v ON v.id = i.budget_version_id
-          WHERE v.organization_id = ?1 ORDER BY v.updated_at DESC, i.sort_order LIMIT 1000`,
+          WHERE v.organization_id = ?1 AND i.kind = 'item' ORDER BY v.updated_at DESC, i.sort_order LIMIT 1000`,
     map: (row: Record<string, unknown>) => [
       String(row.code ?? ""), String(row.description ?? ""), String(row.unit ?? ""),
       Number(row.quantity ?? 0), Number(row.unit_cost_cents ?? 0) / 100, Number(row.unit_price_cents ?? 0) / 100,
