@@ -237,13 +237,18 @@ export async function dailyReminders(context: OrganizationContext, now = Date.no
     `SELECT t.id, t.title, t.due_at, t.priority, p.name AS project_name, t.assignee_member_id
      FROM tasks t
      LEFT JOIN projects p ON p.id = t.project_id AND p.organization_id = t.organization_id
-     WHERE t.organization_id = ?1 AND t.status != 'done' AND t.due_at IS NOT NULL AND t.due_at <= ?2
+     WHERE t.organization_id = ?1 AND t.status != 'done' AND t.due_at IS NOT NULL
+       -- O prazo é gravado pela API como texto ISO; registros antigos guardam milissegundos.
+       -- Comparar texto com número nunca casava no SQLite: a tarefa com prazo sumia dos lembretes.
+       AND (CASE WHEN typeof(t.due_at) IN ('integer', 'real') THEN t.due_at ELSE CAST(strftime('%s', t.due_at) AS INTEGER) * 1000 END) <= ?2
        AND (?3 = 0 OR t.assignee_member_id = ?4)
-     ORDER BY t.due_at LIMIT 200`,
-  ).bind(organization.id, horizonMs, ownOnly ? 1 : 0, context.member.id).all<{ id: string; title: string; due_at: number; priority: string; project_name: string | null; assignee_member_id: string | null }>();
+     ORDER BY CASE WHEN typeof(t.due_at) IN ('integer', 'real') THEN t.due_at ELSE CAST(strftime('%s', t.due_at) AS INTEGER) * 1000 END LIMIT 200`,
+  ).bind(organization.id, horizonMs, ownOnly ? 1 : 0, context.member.id).all<{ id: string; title: string; due_at: number | string; priority: string; project_name: string | null; assignee_member_id: string | null }>();
 
   for (const task of tasks.results) {
-    const due = usageDayKey(Number(task.due_at), organization.timezone);
+    const dueMs = typeof task.due_at === "number" ? task.due_at : Date.parse(task.due_at);
+    if (!Number.isFinite(dueMs)) continue;
+    const due = usageDayKey(dueMs, organization.timezone);
     reminders.push({
       key: `tarefa:${task.id}`, group: "tarefa", severity: severityFor(due, today),
       title: due < today ? `Tarefa vencida: ${task.title}` : `Tarefa com prazo: ${task.title}`,

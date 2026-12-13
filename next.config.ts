@@ -15,6 +15,8 @@ function buildStamp() {
 }
 
 const nextConfig: NextConfig = {
+  // O `next dev` acrescentava um bloco próprio ao CLAUDE.md do projeto a cada execução.
+  agentRules: false,
   // O cliente libSQL carrega um pacote nativo para atender `file:`. Empacotá-lo numa
   // função serverless é onde binário nativo costuma se perder no rastreamento e derrubar
   // todas as rotas de uma vez. Mantido externo, ele é resolvido de node_modules.

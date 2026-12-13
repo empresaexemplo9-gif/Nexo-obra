@@ -47,9 +47,11 @@ export async function GET(request: Request) {
     const result = await context.db.prepare(
       `${taskSelect} WHERE ${filters.join(" AND ")}
        ORDER BY CASE t.status WHEN 'blocked' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'todo' THEN 3 ELSE 4 END,
-       t.due_at, t.updated_at DESC LIMIT 200`,
+       t.due_at IS NULL, t.due_at, t.updated_at DESC LIMIT 200`,
     ).bind(...values).all<TaskRow>();
-    return Response.json({ tasks: result.results.map(taskResponse) });
+    // A lista corta em 200. O total real vai junto para a tela avisar em vez de contar o corte.
+    const total = await context.db.prepare(`SELECT COUNT(*) AS total FROM tasks t WHERE ${filters.join(" AND ")}`).bind(...values).first<{ total: number }>();
+    return Response.json({ tasks: result.results.map(taskResponse), total: total?.total ?? result.results.length, truncated: (total?.total ?? 0) > result.results.length });
   });
 }
 

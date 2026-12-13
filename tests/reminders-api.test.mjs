@@ -238,3 +238,16 @@ test("metas de tarefas e obras concluídas contam o que foi concluído no perío
   assert.equal(porId.gt, 1, "só a tarefa concluída no período conta");
   assert.equal(porId.gp, 1, "obra concluída tem status 'completed', não 'done'");
 });
+
+test("tarefa com prazo gravado pela API (texto ISO) aparece nos lembretes", async () => {
+  // A API de tarefas grava o prazo como texto ISO. A consulta comparava com milissegundos,
+  // e texto nunca é menor que número no SQLite: nenhuma tarefa criada pela tela era lembrada.
+  const inserir = db.sqlite.prepare("INSERT INTO tasks(id,organization_id,project_id,title,status,priority,due_at,created_at,updated_at) VALUES (?,?,'p',?,'todo','high',?,0,0)");
+  inserir.run("iso-vencida", orgA, "Vistoria", new Date(ms(-2)).toISOString());
+  inserir.run("iso-longe", orgA, "Entrega final", new Date(ms(90)).toISOString());
+  const agenda = await agendaFor(owner());
+  const tarefas = agenda.reminders.filter((item) => item.group === "tarefa");
+  assert.deepEqual(tarefas.map((item) => item.entityId), ["iso-vencida"]);
+  assert.match(tarefas[0].title, /Tarefa vencida: Vistoria/);
+  assert.equal(tarefas[0].dueDay, day(-2));
+});

@@ -246,7 +246,7 @@ export function analyzeSheet(
         title: "A operação está no prejuízo",
         detail: `A receita somou ${money(totalsBucket.revenue)} e o custo ${money(totalCost)}: faltam ${money(Math.abs(totalMargin))} só para empatar.`,
         action: requiredRevenue !== null
-          ? `Para a margem de ${percent(target)}, a receita precisa ser ${money(requiredRevenue)} — ${percent(exact((requiredRevenue / totalsBucket.revenue - 1) * 100))} acima da atual — ou o custo cair ${money(costCutFor(totalCost, totalsBucket.revenue, target))}.`
+          ? `Para a margem de ${percent(target)}, a receita precisa ser ${money(requiredRevenue)}${totalsBucket.revenue > 0 ? ` — ${percent(exact((requiredRevenue / totalsBucket.revenue - 1) * 100))} acima da atual —` : ""} ou o custo cair ${money(costCutFor(totalCost, totalsBucket.revenue, target))}.`
           : null,
       });
     } else if (marginPercent !== null && marginPercent < target) {
