@@ -219,10 +219,13 @@ export async function POST(request: Request) {
         }),
       ]);
     } catch (causa) {
-      const recusa = causa instanceof DrapApiError;
+      // Só resposta 4xx de recusa é "não emitida". 408, 429 e 5xx chegam depois de o pedido
+      // poder ter sido aceito do outro lado: tratá-los como recusa travava o pedido em
+      // `failed` para sempre e empurrava o usuário a emitir a segunda nota com outra chave.
+      const recusa = causa instanceof DrapApiError && causa.status >= 400 && causa.status < 500 && causa.status !== 408 && causa.status !== 429;
       // Recusa explícita: nada foi emitido, e o motivo é acionável. Queda de conexão:
       // ninguém sabe, e afirmar que não saiu é o caminho mais curto para a segunda nota.
-      const motivo = recusa ? motivoDaRecusa(causa) : "A emissão não foi confirmada. Nenhuma nota foi dada como emitida.";
+      const motivo = recusa ? motivoDaRecusa(causa as DrapApiError) : "A emissão não foi confirmada. Nenhuma nota foi dada como emitida.";
       await context.db.prepare(
         `UPDATE fiscal_note_requests SET status = ?1, last_error = ?2, updated_at = CURRENT_TIMESTAMP
          WHERE id = ?3 AND organization_id = ?4`,

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { getDatabase } from "@/db";
-import { apiRoute, auditStatement, jsonBody, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
+import { ApiError, apiRoute, auditStatement, jsonBody, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
 import { processDrapEvent } from "@/lib/server/drap-events";
 
 export const dynamic = "force-dynamic";
@@ -38,9 +38,12 @@ export async function POST(request: Request) {
     requireModulePermission(context, "finance", "edit");
     const parsed = retrySchema.safeParse(await jsonBody(request));
     if (!parsed.success) throw validationError(parsed.error.flatten().fieldErrors);
-    await context.db.prepare(
-      "UPDATE integration_events SET status = 'received', processed_at = NULL, error = NULL WHERE id = ?1 AND organization_id = ?2 AND provider = 'drap'",
+    // Só evento que falhou volta à fila. Reprocessar um já aplicado reaplicava o estado
+    // antigo por cima do atual.
+    const reaberto = await context.db.prepare(
+      "UPDATE integration_events SET status = 'received', processed_at = NULL, error = NULL WHERE id = ?1 AND organization_id = ?2 AND provider = 'drap' AND status = 'failed'",
     ).bind(parsed.data.eventId, context.organization.id).run();
+    if (!reaberto.meta?.changes) throw new ApiError(409, "event_not_failed", "Só eventos com falha podem ser reprocessados.");
     const processing = await processDrapEvent(getDatabase(), parsed.data.eventId, context.organization.id);
     await context.db.batch([
       auditStatement(context, "drap.event_reprocessed", "integration_event", parsed.data.eventId, { status: processing.status }),

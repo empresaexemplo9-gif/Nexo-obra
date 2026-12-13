@@ -27,7 +27,7 @@ function safeSegments(segments: string[] | undefined) {
 
 async function forward(request: Request, { params }: RouteContext, method: Method) {
   return drapOperationalRoute(async () => {
-    const { connection } = await operationalDrapContext(request, method === "GET" ? "view" : "edit");
+    const { context: contexto, connection } = await operationalDrapContext(request, method === "GET" ? "view" : "edit");
     const route = await params;
     if (!isDrapResource(route.resource)) {
       throw new ApiError(404, "drap_resource_not_allowed", "Este recurso não faz parte da superfície DRAP permitida pelo DRAP Backoffice.");
@@ -55,6 +55,7 @@ async function forward(request: Request, { params }: RouteContext, method: Metho
       method,
       body,
       idempotencyKey,
+      audit: { context: contexto, recurso: route.resource },
     });
   });
 }

@@ -1,4 +1,5 @@
 import { getDatabase } from "@/db";
+import { limparFalhasDeLogin, loginBloqueado, registrarFalhaDeLogin } from "@/lib/server/login-attempts";
 import { ApiError } from "@/lib/server/api-error";
 import { ensureLoginAttemptsTable } from "@/lib/server/migrations";
 import { runtimeEnv } from "@/lib/server/runtime";
@@ -22,6 +23,7 @@ const RENEW_AFTER_MS = 60 * 60 * 1000;
 const MAX_SIGNED_IN_MS = 7 * 24 * 60 * 60 * 1000;
 const LOCK_WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
+const MAX_ATTEMPTS_POR_EMAIL = 20;
 const encoder = new TextEncoder();
 
 export type SessionUser = { id: string; email: string; displayName: string };
@@ -166,12 +168,12 @@ export async function signIn(request: Request, email: string, password: string) 
   await ensureLoginAttemptsTable(db);
   const normalized = email.trim().toLowerCase();
   const fingerprint = `user:${normalized}:${await originFingerprint(request)}`;
+  // Segundo contador, só pelo e-mail: sem ele, quem troca de endereço a cada cinco
+  // tentativas testa senhas sem limite contra a mesma conta.
+  const porEmail = `user-all:${normalized}`;
   const now = Date.now();
 
-  const attempt = await db.prepare(
-    "SELECT failed_count, window_started_at, locked_until FROM superadmin_login_attempts WHERE fingerprint = ?1",
-  ).bind(fingerprint).first<{ failed_count: number; window_started_at: number; locked_until: number }>();
-  if (attempt && attempt.locked_until > now) {
+  if (await loginBloqueado(db, fingerprint, now) || await loginBloqueado(db, porEmail, now)) {
     throw new ApiError(429, "sign_in_locked", "Muitas tentativas. Aguarde 15 minutos e tente novamente.");
   }
 
@@ -181,20 +183,13 @@ export async function signIn(request: Request, email: string, password: string) 
 
   const valid = credential?.active === 1 && await passwordMatches(password, credential.password_hash);
   if (!valid) {
-    const withinWindow = attempt && now - attempt.window_started_at < LOCK_WINDOW_MS;
-    const failedCount = withinWindow ? attempt.failed_count + 1 : 1;
-    await db.prepare(
-      `INSERT INTO superadmin_login_attempts (fingerprint, failed_count, window_started_at, locked_until, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(fingerprint) DO UPDATE SET
-       failed_count = excluded.failed_count, window_started_at = excluded.window_started_at,
-       locked_until = excluded.locked_until, updated_at = excluded.updated_at`,
-    ).bind(fingerprint, failedCount, withinWindow ? attempt.window_started_at : now,
-      failedCount >= MAX_ATTEMPTS ? now + LOCK_WINDOW_MS : 0, now).run();
+    await registrarFalhaDeLogin(db, fingerprint, MAX_ATTEMPTS, LOCK_WINDOW_MS, now);
+    await registrarFalhaDeLogin(db, porEmail, MAX_ATTEMPTS_POR_EMAIL, LOCK_WINDOW_MS, now);
     // A mesma mensagem para e-mail inexistente e senha errada: não revela quem existe.
     throw new ApiError(401, "invalid_credentials", "E-mail ou senha inválidos.");
   }
 
-  await db.prepare("DELETE FROM superadmin_login_attempts WHERE fingerprint = ?1").bind(fingerprint).run();
+  await limparFalhasDeLogin(db, fingerprint, porEmail);
   return { id: credential.user_id, email: credential.email, displayName: credential.display_name };
 }
 

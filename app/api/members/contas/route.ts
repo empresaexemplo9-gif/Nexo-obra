@@ -70,6 +70,14 @@ export async function POST(request: Request) {
     const jaMembro = await db.prepare("SELECT id FROM members WHERE organization_id = ?1 AND lower(email) = ?2 AND role != 'superadmin'")
       .bind(context.organization.id, data.email).first();
     if (jaMembro) throw new ApiError(409, "member_exists", "Este e-mail já pertence à empresa. Gerencie o acesso existente.");
+    // O vínculo com a empresa também casa pelo e-mail. Definir a senha de um e-mail que já
+    // pertence a OUTRA empresa entregaria o acesso de lá a quem escolheu a senha aqui.
+    const emOutraEmpresa = await db.prepare("SELECT 1 AS ok FROM members WHERE lower(email) = ?1 AND organization_id != ?2 LIMIT 1")
+      .bind(data.email, context.organization.id).first();
+    if (emOutraEmpresa) {
+      throw new ApiError(409, "account_exists",
+        "Este e-mail já participa de outra empresa na plataforma. Envie um convite por link: só a própria pessoa define a senha.");
+    }
     await assertPlatformAccess(context.organization.id, data.email, undefined, false);
 
     const legado = await db.prepare("SELECT id FROM users WHERE lower(email) = ?1 LIMIT 1").bind(data.email).first<{ id: string }>();

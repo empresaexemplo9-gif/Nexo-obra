@@ -3,7 +3,7 @@ import { z } from "zod";
 import { FONTES, PARAMETROS } from "@/lib/parametros";
 import { EstadoDaFonte, buscaHttp, conferirTodas } from "@/lib/parametros-vigilancia";
 import { ApiError, apiRoute, jsonBody, validationError } from "@/lib/server/backend";
-import { requireSuperAdmin } from "@/lib/server/superadmin";
+import { rejectCrossSiteMutation, requireSuperAdmin } from "@/lib/server/superadmin";
 import { getDatabase } from "@/db";
 
 export const dynamic = "force-dynamic";
@@ -67,6 +67,7 @@ export async function GET(request: Request) {
 // assinatura e o estado, e é uma pessoa que decide se a norma mudou de verdade.
 export async function POST(request: Request) {
   return apiRoute(async () => {
+    rejectCrossSiteMutation(request);
     const identidade = await requireSuperAdmin(request);
     const db = getDatabase();
     const anteriores: EstadoDaFonte[] = (await estadoAtual()).map((linha) => ({
@@ -90,6 +91,7 @@ export async function POST(request: Request) {
 // novo, o aviso volta sozinho.
 export async function PATCH(request: Request) {
   return apiRoute(async () => {
+    rejectCrossSiteMutation(request);
     const identidade = await requireSuperAdmin(request);
     const analisado = marcarSchema.safeParse(await jsonBody(request));
     if (!analisado.success) throw validationError(analisado.error.flatten().fieldErrors);

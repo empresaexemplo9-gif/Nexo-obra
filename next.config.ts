@@ -24,6 +24,22 @@ const nextConfig: NextConfig = {
     PLATFORM_BUILD: buildStamp(),
     PLATFORM_BUILT_AT: new Date().toISOString(),
   },
+  // Cabeçalhos de segurança em todas as respostas. Sem CSP de script por enquanto: os
+  // visualizadores (PDF, DWG em WebAssembly, IFC) carregam workers e wasm, e uma política
+  // escrita sem medir cada um deles quebraria a Prancheta. `frame-ancestors` já impede a
+  // plataforma de ser embutida em outro site.
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [
+        { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        { key: "X-Frame-Options", value: "SAMEORIGIN" },
+        { key: "Permissions-Policy", value: "camera=(self), microphone=(), geolocation=(self), payment=()" },
+      ],
+    }];
+  },
 };
 
 export default nextConfig;

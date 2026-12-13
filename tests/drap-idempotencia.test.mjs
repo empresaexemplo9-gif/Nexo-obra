@@ -59,3 +59,13 @@ test("o adaptador põe a chave no cabeçalho da chamada à Drap", async () => {
   const fonte = await (await import("node:fs/promises")).readFile(new URL("../lib/integrations/drap.ts", import.meta.url), "utf8");
   assert.match(fonte, /if \(init\.idempotencyKey\) headers\.set\("Idempotency-Key", init\.idempotencyKey\)/);
 });
+
+test("toda escrita operacional aceita pela Drap deixa rastro de auditoria", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const rota of ["lancamentos/route.ts", "lancamentos/[id]/route.ts", "parceiros/route.ts", "parceiros/[id]/route.ts", "categorias/route.ts", "resources/[resource]/[[...segments]]/route.ts"]) {
+    const fonte = await readFile(new URL(`../app/api/integrations/drap/${rota}`, import.meta.url), "utf8");
+    const escritas = fonte.match(/method(: "(POST|PATCH|DELETE)")?,/g)?.length ?? 0;
+    assert.ok(escritas > 0, `${rota}: tem escrita`);
+    assert.equal(fonte.match(/audit: \{ context/g)?.length, escritas, `${rota}: auditoria em cada escrita`);
+  }
+});

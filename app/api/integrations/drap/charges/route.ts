@@ -60,7 +60,9 @@ export async function POST(request: Request) {
     // Mesma chave depois de falha é a MESMA intenção tentando de novo: reenvia à Drap com a
     // mesma Idempotency-Key, que devolve a cobrança já criada em vez de emitir outra.
     // Devolver a linha com falha como 200 fazia a tela anunciar "cobrança confirmada".
-    if (existing && existing.status !== "failed") return Response.json({ charge: response(existing), replayed: true });
+    // `pending` parado há mais de cinco minutos é pedido que morreu no meio (a função caiu
+    // entre gravar e ouvir a Drap): a mesma chave pode retomá-lo, senão ficava preso para sempre.
+    if (existing && existing.status !== "failed" && existing.status !== "pending") return Response.json({ charge: response(existing), replayed: true });
     const project = await context.db.prepare(`SELECT p.id, p.client_id, p.external_financial_cost_center_id, c.external_financial_id
       FROM projects p LEFT JOIN clients c ON c.id = p.client_id AND c.organization_id = p.organization_id
       WHERE p.id = ?1 AND p.organization_id = ?2`).bind(existing?.project_id ?? data.projectId, context.organization.id).first<{ id: string; client_id: string | null; external_financial_cost_center_id: string | null; external_financial_id: string | null }>();
@@ -72,8 +74,11 @@ export async function POST(request: Request) {
     const id = existing?.id ?? crypto.randomUUID();
     if (existing) {
       // Reivindica a nova tentativa atomicamente: dois cliques simultâneos não disparam duas chamadas.
-      const claimed = await context.db.prepare("UPDATE financial_charge_requests SET status = 'pending', last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND organization_id = ?2 AND status = 'failed'").bind(id, context.organization.id).run();
-      if (!claimed.meta?.changes) throw new ApiError(409, "charge_request_in_progress", "Esta cobrança já está sendo processada.");
+      const claimed = await context.db.prepare("UPDATE financial_charge_requests SET status = 'pending', last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND organization_id = ?2 AND (status = 'failed' OR (status = 'pending' AND updated_at < datetime('now', '-5 minutes')))").bind(id, context.organization.id).run();
+      if (!claimed.meta?.changes) {
+        if (existing.status === "pending") return Response.json({ charge: response(existing), replayed: true });
+        throw new ApiError(409, "charge_request_in_progress", "Esta cobrança já está sendo processada.");
+      }
     } else {
       const reminders = JSON.stringify(data.reminders);
       try {
