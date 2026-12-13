@@ -1424,3 +1424,14 @@ export const crmActivities = sqliteTable("crm_activities", {
   index("idx_crm_activities_opportunity").on(table.opportunityId, table.occurredAt),
   index("idx_crm_activities_org_client").on(table.organizationId, table.clientId, table.occurredAt),
 ]);
+// Busca automática no site da GOINFRA: quando foi a última conferência, o que encontrou e
+// a trava que impede duas buscas ao mesmo tempo. Global, como as próprias tabelas.
+export const goinfraBusca = sqliteTable("goinfra_busca", {
+  id: integer("id").primaryKey(),
+  lockToken: text("lock_token"),
+  lockedUntil: integer("locked_until").notNull().default(0),
+  lastCheckedAt: integer("last_checked_at"),
+  lastOrigin: text("last_origin"),
+  lastResult: text("last_result"),
+  lastError: text("last_error"),
+});

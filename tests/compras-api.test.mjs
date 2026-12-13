@@ -247,6 +247,8 @@ test("GOINFRA: lê a planilha pelo cabeçalho, ativa a tabela e alimenta o cadas
   assert.equal(importado.body.tables[0].totalItens, 13);
   assert.equal(importado.body.report.linhaDoCabecalho, 4);
 
+  const tabelaInteira = await json(await catalogo.GET(h.request("owner", "/api/compras/catalogo?fonte=goinfra")));
+  assert.deepEqual([tabelaInteira.body.total, tabelaInteira.body.items.length], [13, 13], "sem termo, a tabela GOINFRA abre inteira");
   const busca = await json(await catalogo.GET(h.request("owner", "/api/compras/catalogo?fonte=goinfra&q=cimento")));
   assert.equal(busca.body.items.length, 1);
   const item = busca.body.items[0];
@@ -299,7 +301,9 @@ test("GOINFRA: todas as abas da planilha entram, sem item faltando nem repetido"
   assert.equal(lido.aba, "Preliminares, Estrutura");
   assert.deepEqual(lido.abas.map((a) => [a.aba, a.itens]), [["Capa", 0], ["Preliminares", 8], ["Estrutura", 7]]);
   assert.equal(lido.ignoradas, 1, "código repetido entre abas conta como ignorado");
-  assert.throws(() => interpretarGoinfra(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0]), "velho.xls"), /XLS antigo/);
+  // XLS (Excel 97-2003) passou a ser lido: é o formato que a GOINFRA publica. Um arquivo
+  // que só tem o começo da assinatura continua recusado, com mensagem legível.
+  assert.throws(() => interpretarGoinfra(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0]), "velho.xls"), /XLS, XLSX ou CSV/);
 });
 
 test("GOINFRA: o nome do arquivo diz tabela, mês e regime; o que não diz fica de fora", () => {

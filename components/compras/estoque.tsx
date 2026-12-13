@@ -154,7 +154,7 @@ export function Estoque({ dados, produtos, projetos, canEdit, busca, onAlterado,
         </div>
       </CardHeader>
       <CardContent className="p-0">
-        {!produtos.length ? <p className="p-6 text-sm text-drap-500">Cadastre os produtos na aba Produtos. Só material cadastrado entra no estoque.</p>
+        {!produtos.length ? <p className="p-6 text-sm text-drap-500">Cadastre os produtos na aba Parâmetros. Só material cadastrado entra no estoque.</p>
           : <>
             {doLocal.length ? <div className="border-b border-drap-100 px-4 py-2"><Filtros rotulo="Situação do saldo" valor={situacao} onChange={setSituacao} opcoes={[
               { value: "todos", label: "Todos", total: doLocal.length }, { value: "atencao", label: "Falta, zerado ou abaixo do mínimo", total: doLocal.filter(precisa).length }, { value: "ok", label: "Ok", total: doLocal.filter((b) => !precisa(b)).length },

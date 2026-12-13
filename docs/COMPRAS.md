@@ -35,6 +35,14 @@ Cadastro com CNPJ/CPF (único por empresa), contato, cidade/UF, o que fornece, c
 
 **Pendente:** a consulta de CNPJ foi testada com a resposta da BrasilAPI simulada; o ambiente de desenvolvimento não alcança o serviço. Conferir ao vivo na primeira consulta em produção.
 
+### Produtos de cada fornecedor
+
+No cartão do fornecedor, **Produtos** abre o que a loja vende — os itens da lista de preços que ela enviou, com busca, páginas de 50 e botão para adicionar ao cadastro — e, ao lado, os produtos do cadastro que ela já cotou para a empresa, com o último preço, o prazo, quantas vezes cotou e se já foi comprado dela.
+
+## Parâmetros (aba)
+
+A aba que reúne o cadastro de produtos e o catálogo (materiais padrão, listas das lojas, GOINFRA, SINAPI e biblioteca) se chama **Parâmetros**. O conteúdo é o descrito abaixo.
+
 ## Produtos
 
 - **Manual**: nome, código, categoria, unidade, marca, especificação e custo de referência opcional.
@@ -92,19 +100,32 @@ Toda tabela de Compras ordena pela coluna clicada (clicar de novo inverte; vazio
 
 ## GOINFRA
 
-A Agência Goiana de Infraestrutura e Transportes publica as tabelas de preços no portal do Governo de Goiás, em planilha, sem API. Cinco tabelas, cada uma com e sem desoneração: obras civis, rodoviária e insumos (materiais, mão de obra e equipamentos).
+Tabelas oficiais da Agência Goiana de Infraestrutura e Transportes, publicadas em [goias.gov.br/goinfra](https://goias.gov.br/goinfra/tabelas/) em XLS (Excel 97), por data-base bimestral, com e sem desoneração:
 
-**Busca automática.** O cron diário `/api/cron/goinfra` (7h43, Brasília; exige `CRON_SECRET`) lê a página de tabelas configurada em `GOINFRA_INDICE_URL` e as páginas de tabela que ela liga, acha as planilhas XLSX/CSV e classifica cada uma pelo nome do arquivo (tabela, mês e regime, como em “OBRAS CIVIS - TABELA 291 - FEVEREIRO-2025 - COM DESONERAÇÃO”). Para cada tabela e regime importa só a referência mais nova que a ativa; nos outros dias não baixa nada. Só o portal (`goias.gov.br`, `goinfra.go.gov.br`) é acessado, sem seguir redirect. Uma tabela que falha não impede as outras e a ativa continua valendo; a falha aparece no painel. Arquivo cujo nome não diz tabela, mês e regime é deixado de fora, nunca adivinhado. **Buscar agora** no painel roda a mesma busca.
+| Tipo na plataforma | Publicação da GOINFRA | Preço usado |
+| --- | --- | --- |
+| Materiais (insumos) | Custo Referencial de Materiais | Custo Unitário |
+| Mão de obra (insumos) | Custo Referencial de Mão de Obra | Valor com encargos |
+| Serviços de obras civis | Relatório Sintético de Composições (Tabela 3xx) | Total (material + mão de obra) |
+| Rodoviária | — (só envio manual) | — |
 
-**Envio manual.** Continua em **Painel da plataforma → Referência GOINFRA** (XLSX ou CSV, até 30 MB), escolhendo tabela, regime e referência (mês). XLS antigo (Excel 97-2003) é recusado com aviso: salve como XLSX.
+**Busca automática.** A atualização de hora em hora (`/api/cron/banco`, ver [Atualizar o banco](ATUALIZAR-BANCO.md)) confere o site no máximo uma vez a cada 20 horas, depois de o esquema estar em dia. Para cada tipo, acha a página pelo índice ("Tabela de Insumos", "Tabela de Preços"), lê a lista de arquivos, escolhe o mais recente de cada regime pelo nome ("FEVEREIRO-2026 - SEM DESONERAÇÃO") e baixa só se for mais novo que o ativo. Só baixa de `goias.gov.br/goinfra/wp-content/uploads/`; endereço de outro site na página é ignorado. Falha numa tabela não impede as outras e fica registrada no painel.
 
-- **Todas as abas** da planilha são lidas e somadas; aba sem cabeçalho reconhecido (capa, notas) entra no registro com zero itens. O mesmo código em duas abas fica com a primeira ocorrência e conta como ignorado.
-- As colunas são achadas pelo **nome** do cabeçalho (código, descrição, unidade e preço unitário), nas 30 primeiras linhas de cada aba; título de grupo, subtotal e rodapé são ignorados e contados.
-- Uma tabela ativa por tipo e regime. A nova entra em separado e só troca de lugar com a anterior no fim, num único lote: quem busca durante a importação vê a tabela antiga inteira. Referência mais antiga que a ativa é recusada.
-- O registro guarda arquivo, SHA-256, aba, contagens, quem importou e quando.
-- Produto criado de uma tabela que depois foi substituída mantém o custo e o rótulo de onde veio; buscar de novo traz o preço vigente.
+**Primeira abertura.** Se o banco ainda não tem nenhuma tabela GOINFRA, abrir a aba GOINFRA do catálogo dispara a busca no site logo depois de responder, sem esperar o agendamento nem o painel; a aba avisa "Buscando agora…" e mostra os itens ao ser reaberta. Se a última tentativa falhou há menos de 20 horas, a aba mostra o motivo em vez de tentar de novo.
 
-**Pendente:** homologar com a planilha real da GOINFRA e configurar `GOINFRA_INDICE_URL` com a página de tabelas do portal. O ambiente de desenvolvimento não alcança o site da agência, então o leitor foi construído pelo layout usual (código, descrição, unidade, preço) e testado com uma planilha de teste. Se a planilha oficial não for reconhecida, a importação é recusada com o motivo e as abas encontradas — nunca grava preço lido da coluna errada.
+**Registro da busca.** A busca no site oficial registra em `goinfra_busca`. A busca por página configurada (abaixo) usa `goinfra_sync`. São duas tabelas de controle, uma para cada caminho.
+
+**Conferência.** A data-base e o regime também vêm do cabeçalho da própria planilha ("T334 - FEVEREIRO/2026 - SEM DESONERAÇÃO", "Data base: 01/02/2026"). Arquivo que diz outra data-base ou outro regime é recusado. As colunas são achadas pelo nome do cabeçalho; linhas de título de grupo (sem unidade ou "S/U") e rodapé ficam de fora e são contadas.
+
+**Painel do superadministrador → Referência GOINFRA:** tabelas ativas (arquivo, SHA-256, itens, quem importou), **Buscar no site da GOINFRA agora**, a última conferência automática e o envio manual do arquivo oficial (XLS, XLSX ou CSV) para quando o site não responder à plataforma.
+
+**Homologação (13/11/2026).** Lidas e importadas do site real as seis tabelas de data-base fevereiro/2026 (publicadas em 05/05/2026): materiais T334/T333 com 1.817 itens cada, mão de obra com 29 itens cada e serviços de obras civis com 1.956 itens cada. O leitor de XLS foi comparado célula a célula com uma biblioteca de referência nas duas maiores planilhas (19.427 células, nenhuma diferença). A busca a partir da Vercel depende de o site da GOINFRA aceitar conexão do servidor publicado; se recusar, o painel mostra a falha e o envio manual continua valendo.
+
+Uma tabela ativa por tipo e regime; a nova entra em separado e troca de lugar com a anterior no fim, num lote só. Produto criado de uma tabela que depois foi substituída mantém o custo e o rótulo de onde veio; buscar de novo traz o preço vigente.
+
+**Segundo caminho, opcional: página configurada.** O cron diário `/api/cron/goinfra` (exige `CRON_SECRET`) lê a página indicada em `GOINFRA_INDICE_URL` e as páginas de tabela que ela liga, classifica cada planilha pelo nome e importa a referência mais nova. Sem a variável, esse caminho fica desligado e a busca no site oficial, acima, continua valendo.
+
+**Leitura.** Todas as abas da planilha são lidas e somadas, em XLS (Excel 97-2003, o formato da agência), XLSX ou CSV; aba sem cabeçalho reconhecido entra no registro com zero itens, e o mesmo código em duas abas fica com a primeira ocorrência.
 
 ## Integração com o resto da plataforma
 
