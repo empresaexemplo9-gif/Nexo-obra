@@ -27,6 +27,14 @@ O botão direito do mouse (ou a tecla Menu, Shift + F10 e o toque longo no celul
 
 XLSX permite escolher uma aba e conferir a prévia antes de substituir os dados. Importa valores, resultados salvos de fórmulas, negrito, itálico, sublinhado, tachado, alinhamento, quebra de texto e mesclagens; não importa cores, macros, vínculos externos ou objetos. Exporta valores calculados, formatos de coluna, formatação de texto, cores, mesclagens e colunas fixas, com fórmulas originais em aba de referência textual. Limites: 4 MB comprimidos, 32 MB descomprimidos, 20 abas por arquivo, 20.000 células preenchidas no conjunto, 500 linhas e 52 colunas por aba. A exportação exige a revisão salva atual. O processamento usa ExcelJS no servidor; nenhum código dessa dependência entra no cliente.
 
+- Evolução de 13/12/2026 — [auditoria completa por módulo](docs/AUDITORIA-2026-12.md) e as fatias que saíram dela:
+  - **Painel gerencial** na Visão geral: indicadores de obras, tarefas, comercial, propostas, custo orçado × comprometido e cobranças, com filtro por período, obra e responsável, série mensal e alertas que dizem de qual registro saíram. Calculado no servidor (`/api/overview`, `lib/painel.ts`); bloco de módulo sem permissão não vem. **Busca em toda a empresa** com Ctrl+K (`/api/search`), recortada pelas mesmas permissões.
+  - **Orçamento de engenharia**: editar e excluir item, etapas com subtotal, tipo de custo e memória de cálculo, BDI pela composição do Acórdão TCU 2622/2013, curva ABC, comparação entre versões, apontamento de inconsistências, consulta GOINFRA e exportação Excel. O total passou a ser a soma das linhas já arredondadas. Consulte [Orçamentos](docs/ORCAMENTOS.md).
+  - **Etapas e medições da obra**: etapas e marcos (geráveis do orçamento aprovado), medições que nunca passam de 100% por etapa, avanço físico calculado, curva S, previsão de término pelo ritmo medido e previsto × realizado de custo. Cronograma com **caminho crítico** em dias úteis e folga por tarefa. Consulte [Etapas e medições](docs/OBRA-ETAPAS-E-MEDICOES.md).
+  - **CRM**: histórico de contatos por oportunidade, origem do lead, perda com motivo, ficha do cliente e indicadores de conversão, ciclo, origem e responsável. Consulte [CRM](docs/CRM.md).
+  - **Proposta → orçamento → obra**: o aceite do cliente aprova o orçamento de origem (quando estava enviado) e grava o valor aceito na obra, no mesmo lote e sem repetir efeito; cronograma de pagamento em parcelas que fecham no centavo.
+  - **Estoque**: transferência entre depósito e obras. **Equipe**: apontamento de horas por tarefa (`/api/apontamentos`) e ocupação da capacidade semanal.
+  - **Segurança**: os achados da auditoria corrigidos estão listados no documento acima, junto dos que dependem de decisão ou de terceiros.
 - Revisão operacional de 20/09/2026: edição de clientes, oportunidades, projetos/obras e tarefas; reabertura e filtros de tarefas; linha do tempo; carga estimada por responsável; cópia de orçamento e proposta imprimível. Carregamento isolado por módulo, validação de datas/dependências e correção de upload. [Inventário, validação e pendências por módulo](docs/REVISAO-PLATAFORMA-2026-09-20.md).
 
 - CAD revisado em 22/09/2026: seleção múltipla e por janela, mover/copiar/girar/escalar/apagar em grupo, linha/polilinha/retângulo por cliques, camadas criáveis e precisão fracionária nos gestos. Gravar mantém o histórico e preserva alterações feitas durante o envio. [Ferramentas e limites](docs/cad-implementation.md).
@@ -537,15 +545,15 @@ CLAUDE.md
 - Conversão de oportunidade em projeto/obra com o cliente existente. **Implementada, com edição do seguimento comercial.**
 - Biblioteca de serviços, insumos e composições. **Concluída para cadastro próprio.**
 - BDI, margem e versões numeradas. **Implementados, com bloqueio após envio e cópia para novo rascunho.**
-- Proposta para impressão/PDF. **Implementada.** Aba Propostas com envio por WhatsApp/e-mail, agendamento, aviso de abertura e aceite digital do cliente na própria proposta. **Implementada.** O aceite não muda sozinho a situação do orçamento de origem.
+- Proposta para impressão/PDF. **Implementada.** Aba Propostas com envio por WhatsApp/e-mail, agendamento, aviso de abertura e aceite digital do cliente na própria proposta. **Implementada.** O aceite aprova o orçamento de origem quando ele estava enviado e grava o valor aceito na obra; em outro estado, nada é forçado e o motivo fica na auditoria.
 - Importação SINAPI dentro da plataforma e renovação automática implementadas para a UF/regime configurados; ativação inicial exige conferência do arquivo real no superadmin. Veja [SINAPI](docs/SINAPI-INTEGRATION.md).
 
 ### Fase 3 — planejamento e obra
 
-- Datas, estimativa, dependência única e linha do tempo. **Implementadas, com recusa de ciclos e vínculos entre projetos.** Recálculo de rede, calendário útil e caminho crítico permanecem pendentes.
+- Datas, estimativa, dependência única e linha do tempo. **Implementadas, com recusa de ciclos e vínculos entre projetos.** Caminho crítico e folga em dias úteis **implementados**; cadastro de feriados e múltiplas predecessoras permanecem pendentes.
 - Diário de obra com fotos, clima, equipe, ocorrências, histórico e relatórios. **Concluído; assinatura do cliente permanece pendente.**
-- Medições, compras, fornecedores e previsto x realizado.
-- Cronograma físico-financeiro e curva S.
+- Medições, compras, fornecedores e previsto x realizado. **Implementados.**
+- Cronograma físico-financeiro e curva S. **Implementados na central da obra.**
 - Portal enxuto do cliente. **Implementado: acesso por obra, convites, avanços autorizados, publicações e fotos selecionadas, aprovações e ajustes.**
 
 ### Fase 4 — financeiro remoto e automações

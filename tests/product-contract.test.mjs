@@ -16,7 +16,7 @@ test("keeps every requested workspace in the product shell", async () => {
     "Obras",
     "Orçamentos",
     "Cronograma",
-    "Clientes",
+    "CRM e clientes",
     "Financeiro",
     "Equipe",
     "Tarefas",
