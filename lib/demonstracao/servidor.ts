@@ -14,6 +14,7 @@ import { permissionModules, permissionsForRole } from "@/lib/permissions";
 import { buscarMaterialPadrao } from "@/lib/catalogo-materiais";
 import { areaM2, layoutDoModelo, layoutVazio, type LayoutConteudo } from "@/lib/layout";
 import { documentoVazio } from "@/lib/prancheta";
+import { montarPainel } from "@/lib/painel";
 
 type Json = Record<string, unknown>;
 type Linha = Json & { id: string };
@@ -181,10 +182,55 @@ export class ServidorDemo {
     if (oportunidade) { const item = this.lista("/api/crm", "opportunities").find((o) => o.id === oportunidade[1]); return item ? ok({ opportunity: item }) : naoAchou(); }
     const cliente = /^\/api\/clients\/([0-9a-f-]{36})$/.exec(caminho);
     if (cliente) { const item = this.lista("/api/clients", "clients").find((c) => c.id === cliente[1]); return item ? ok({ client: item }) : naoAchou(); }
+    // Painel e busca são calculados pelas mesmas funções da plataforma, sobre os cadastros
+    // de exemplo desta aba (já com as edições do visitante).
+    if (caminho === "/api/overview") return ok({ painel: { ...this.painel(busca), truncado: [] } });
+    if (caminho === "/api/search") return ok(this.buscar((busca.get("q") ?? "").trim()));
     const guardado = this.estado[caminho];
     if (guardado) return guardado;
     if (caminho.startsWith("/api/")) return ok({ error: "Indisponível na demonstração.", code: "demonstracao" }, 404);
     return naoAchou();
+  }
+
+  private painel(busca: URLSearchParams) {
+    const dia = (valor: unknown): string | null => {
+      if (valor === null || valor === undefined || valor === "") return null;
+      if (typeof valor === "number") return new Date(valor).toISOString().slice(0, 10);
+      const texto = String(valor);
+      return /^\d{4}-\d{2}-\d{2}/.test(texto) ? texto.slice(0, 10) : null;
+    };
+    const hoje = new Date().toISOString().slice(0, 10);
+    const dias = Math.min(730, Math.max(7, Number(busca.get("dias")) || 90));
+    const desde = new Date(Date.now() - (dias - 1) * 86_400_000).toISOString().slice(0, 10);
+    const n = (valor: unknown) => Number(valor ?? 0);
+    const t = (valor: unknown) => (valor === null || valor === undefined ? null : String(valor));
+    return montarPainel({
+      hoje, desde, ate: hoje, filtro: { projectId: busca.get("projectId"), memberId: busca.get("memberId") },
+      projetos: this.lista("/api/projects", "projects").map((p) => ({ id: p.id, code: String(p.code), name: String(p.name), kind: String(p.kind), status: String(p.status), progressPercent: n(p.progressPercent), startDate: dia(p.startDate), targetDate: dia(p.targetDate), budgetCents: n(p.budgetCents), ownerMemberId: t(p.ownerMemberId) })),
+      tarefas: this.lista("/api/tasks", "tasks").map((x) => ({ id: x.id, title: String(x.title), status: String(x.status), priority: String(x.priority), projectId: t(x.projectId), assigneeMemberId: t(x.assigneeMemberId), dueDay: dia(x.dueAt), completedDay: dia(x.completedAt) })),
+      oportunidades: this.lista("/api/crm", "opportunities").map((o) => ({ id: o.id, title: String(o.title), stage: String(o.stage), valueCents: n(o.estimatedValueCents), probabilityPercent: n(o.probabilityPercent), ownerMemberId: t(o.ownerMemberId), createdDay: dia(o.createdAt), updatedDay: dia(o.updatedAt), nextActionDay: dia(o.nextActionAt) })),
+      propostas: this.lista("/api/proposals", "proposals").map((x) => ({ id: x.id, code: String(x.code), title: String(x.title), status: String(x.status), totalCents: n(x.totalCents), projectId: t(x.projectId), sentDay: dia(x.sentAt), acceptedDay: dia(x.acceptedAt), viewed: Boolean(x.firstViewedAt), validUntilDay: x.issuedAt ? dia(n(x.issuedAt) + n(x.validityDays) * 86_400_000) : null })),
+      orcamentos: this.lista("/api/budgets", "budgets").map((x) => ({ id: x.id, code: String(x.code), version: n(x.version), projectId: t(x.projectId), status: String(x.status), directCostCents: n(x.directCostCents), totalCents: n(x.totalCents), approvedDay: dia(x.approvedAt ?? x.updatedAt) })),
+      compras: this.lista("/api/compras", "requests").map((x) => ({ id: x.id, number: n(x.number), title: String(x.title), projectId: t(x.projectId), status: String(x.status), purchasedTotalCents: x.purchasedTotalCents === null || x.purchasedTotalCents === undefined ? null : n(x.purchasedTotalCents), orderedDay: dia(x.orderedAt), expectedDeliveryDay: dia(x.expectedDeliveryDate), neededBy: dia(x.neededBy) })),
+      // Cobrança é do Financeiro, que na demonstração não emite nada: o bloco não aparece.
+      cobrancas: null,
+    });
+  }
+
+  private buscar(termo: string) {
+    if (termo.length < 2) return { resultados: [], termo };
+    const alvo = termo.toLowerCase();
+    const casa = (...campos: unknown[]) => campos.some((campo) => typeof campo === "string" && campo.toLowerCase().includes(alvo));
+    const resultados = [
+      ...this.lista("/api/projects", "projects").filter((p) => casa(p.name, p.code)).map((p) => ({ tipo: p.kind === "work" ? "obra" : "projeto", id: p.id, titulo: String(p.name), detalhe: String(p.code), modulo: p.kind === "work" ? "works" : "projects", projectId: p.id })),
+      ...this.lista("/api/clients", "clients").filter((c) => casa(c.name, c.email, c.document)).map((c) => ({ tipo: "cliente", id: c.id, titulo: String(c.name), detalhe: String(c.email ?? "Cliente"), modulo: "crm", projectId: null })),
+      ...this.lista("/api/crm", "opportunities").filter((o) => casa(o.title)).map((o) => ({ tipo: "oportunidade", id: o.id, titulo: String(o.title), detalhe: "Oportunidade no funil", modulo: "crm", projectId: null })),
+      ...this.lista("/api/tasks", "tasks").filter((x) => casa(x.title)).map((x) => ({ tipo: "tarefa", id: x.id, titulo: String(x.title), detalhe: String(x.projectName ?? "Sem projeto"), modulo: "tasks", projectId: (x.projectId as string | null) ?? null })),
+      ...this.lista("/api/budgets", "budgets").filter((x) => casa(x.code, x.projectName)).map((x) => ({ tipo: "orcamento", id: x.id, titulo: `${x.code} · v${x.version}`, detalhe: String(x.projectName ?? "Orçamento"), modulo: "budgets", projectId: (x.projectId as string | null) ?? null })),
+      ...this.lista("/api/proposals", "proposals").filter((x) => casa(x.code, x.title, x.recipientName)).map((x) => ({ tipo: "proposta", id: x.id, titulo: String(x.title), detalhe: String(x.code), modulo: "proposals", projectId: (x.projectId as string | null) ?? null })),
+      ...this.lista("/api/compras", "requests").filter((x) => casa(x.title)).map((x) => ({ tipo: "compra", id: x.id, titulo: String(x.title), detalhe: `Pedido nº ${x.number}`, modulo: "purchases", projectId: (x.projectId as string | null) ?? null })),
+    ];
+    return { resultados: resultados.slice(0, 40), termo };
   }
 
   // ── escritas: mudam só o estado desta aba ─────────────────────────────────────────

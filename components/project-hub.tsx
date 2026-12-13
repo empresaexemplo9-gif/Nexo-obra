@@ -33,6 +33,9 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { DiaryWorkspace } from "@/components/diary-workspace";
+import { ComprasDaObra } from "@/components/obra/compras-da-obra";
+import { EtapasMedicoes } from "@/components/obra/etapas-medicoes";
+import { ResultadoCusto } from "@/components/obra/resultado-custo";
 import { PortalManager } from "@/components/portal-manager";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -129,7 +132,7 @@ function StateBadge({ status }: { status: string }) {
   const positive = status === "completed" || status === "done";
   const warning = status === "blocked" || status === "on_hold";
   return (
-    <Badge variant="outline" className={positive ? "border-drap-200 bg-drap-50 text-drap-700" : warning ? "border-drap-200 bg-drap-50 text-drap-700" : "border-drap-200 bg-drap-50 text-drap-700"}>
+    <Badge variant="outline" className={positive ? "border-drap-success/40 bg-drap-50 text-drap-success" : warning ? "border-drap-warning bg-drap-50 text-drap-900" : "border-drap-200 bg-drap-50 text-drap-700"}>
       {statusLabels[status] ?? status}
     </Badge>
   );
@@ -200,6 +203,16 @@ export function ProjectHub({ projectId }: { projectId: string }) {
     }
   }, [projectId]);
 
+  // Depois de uma medição, só a ficha da obra é relida: a tela não volta ao carregamento.
+  const refreshProject = useCallback(async () => {
+    try {
+      const { project } = await readJson<{ project: Project }>(`/api/projects/${projectId}`);
+      setState((current) => ({ ...current, project }));
+    } catch {
+      // O avanço exibido fica como estava; a aba de etapas mostra o número atual.
+    }
+  }, [projectId]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
     return () => window.clearTimeout(timer);
@@ -240,7 +253,7 @@ export function ProjectHub({ projectId }: { projectId: string }) {
               {session?.member?.permissions.projects.edit && <div className="mt-4"><ProjectEditor project={project} onChanged={load} /></div>}
               <p className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-drap-300"><span className="flex items-center gap-2"><Building2 className="size-4 text-drap-300" />{project.clientName ?? "Cliente não informado ou não liberado"}</span><span className="flex items-center gap-2"><UserRound className="size-4 text-drap-300" />{project.ownerName ?? "Responsável não definido"}</span></p>
             </div>
-            <div className="w-full max-w-sm rounded-md border border-white/10 bg-white/[0.06] p-5 backdrop-blur"><div className="flex items-end justify-between"><div><p className="text-xs uppercase tracking-[0.16em] text-drap-500">Avanço informado</p><p className="metric-number mt-2 text-4xl font-semibold">{project.progressPercent}%</p></div><TargetMark value={project.progressPercent} /></div><Progress value={project.progressPercent} className="mt-5 h-2 bg-white/10 [&_[data-slot=progress-indicator]]:bg-drap-400" /></div>
+            <div className="w-full max-w-sm rounded-md border border-white/10 bg-white/[0.06] p-5 backdrop-blur"><div className="flex items-end justify-between"><div><p className="text-xs uppercase tracking-[0.16em] text-drap-500">Avanço da obra</p><p className="metric-number mt-2 text-4xl font-semibold">{project.progressPercent}%</p></div><TargetMark value={project.progressPercent} /></div><Progress value={project.progressPercent} className="mt-5 h-2 bg-white/10 [&_[data-slot=progress-indicator]]:bg-drap-400" /></div>
           </div>
         </div>
       </section>
@@ -257,13 +270,14 @@ export function ProjectHub({ projectId }: { projectId: string }) {
           <TabsList variant="line" className="scrollbar-none h-auto w-full justify-start gap-5 overflow-x-auto border-b border-drap-200 bg-transparent px-1">
             <TabsTrigger value="resumo" className="px-1 pb-3">Resumo</TabsTrigger>
             <TabsTrigger value="planejamento" className="px-1 pb-3">Planejamento</TabsTrigger>
+            <TabsTrigger value="etapas" className="px-1 pb-3">Etapas e medições</TabsTrigger>
             <TabsTrigger value="custos" className="px-1 pb-3">Custos e financeiro</TabsTrigger>
             <TabsTrigger value="registros" className="px-1 pb-3">Diário e registros</TabsTrigger>
             {can(session, "portal") && <TabsTrigger value="portal" className="px-1 pb-3">Portal do cliente</TabsTrigger>}
           </TabsList>
 
           <TabsContent value="resumo" className="mt-6 grid gap-6 xl:grid-cols-[1.4fr_0.8fr]">
-            <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2"><FolderOpen className="size-5 text-drap-600" />Ciclo desta obra</CardTitle><p className="text-sm leading-6 text-drap-500">Um único ponto para acompanhar planejamento, execução, custos e registros.</p></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><ModuleCard title="Planejamento" description="Datas e tarefas do projeto." status="Ativo" icon={CalendarDays} allowed={can(session, "schedule")} /><ModuleCard title="Tarefas" description={`${state.tasks.length} tarefa(s) vinculada(s).`} status="Ativo" icon={ListChecks} allowed={tasksAllowed} /><ModuleCard title="Orçamento" description="Valor-base e versões do orçamento." status="Ativo" icon={ReceiptText} allowed={budgetAllowed} /><ModuleCard title="Financeiro" description="Integração oficial da empresa." status={state.financial ? "Ativo" : "Próxima conexão"} icon={WalletCards} allowed={financeAllowed} /><ModuleCard title="Diário de obra" description="Fotos, ocorrências, histórico e relatórios na aba Diário e registros." status="Ativo" icon={BookOpenText} allowed={can(session, "diary")} /><ModuleCard title="Arquivos" description="Documentos vinculados ao trabalho." status="Ativo" icon={FileStack} allowed={can(session, "files")} /></div></CardContent></Card>
+            <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2"><FolderOpen className="size-5 text-drap-600" />Ciclo desta obra</CardTitle><p className="text-sm leading-6 text-drap-500">Um único ponto para acompanhar planejamento, execução, custos e registros.</p></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><ModuleCard title="Planejamento" description="Datas e tarefas do projeto." status="Ativo" icon={CalendarDays} allowed={can(session, "schedule")} /><ModuleCard title="Tarefas" description={`${state.tasks.length} tarefa(s) vinculada(s).`} status="Ativo" icon={ListChecks} allowed={tasksAllowed} /><ModuleCard title="Orçamento" description="Valor-base e versões do orçamento." status="Ativo" icon={ReceiptText} allowed={budgetAllowed} /><ModuleCard title="Financeiro" description="Integração oficial da empresa." status={state.financial ? "Ativo" : "Próxima conexão"} icon={WalletCards} allowed={financeAllowed} /><ModuleCard title="Diário de obra" description="Fotos, ocorrências, histórico e relatórios na aba Diário e registros." status="Ativo" icon={BookOpenText} allowed={can(session, "diary")} /><ModuleCard title="Medições" description="Etapas, avanço físico e curva S na aba Etapas e medições." status="Ativo" icon={ClipboardCheck} /><ModuleCard title="Compras" description="Pedidos desta obra na aba Diário e registros." status="Ativo" icon={Boxes} allowed={can(session, "purchases")} /><ModuleCard title="Arquivos" description="Documentos vinculados ao trabalho." status="Ativo" icon={FileStack} allowed={can(session, "files")} /></div></CardContent></Card>
             <Card className="workspace-card border-border"><CardHeader><CardTitle className="text-base">Ficha do trabalho</CardTitle></CardHeader><CardContent className="space-y-4 text-sm"><InfoRow label="Código" value={project.code} /><InfoRow label="Tipo" value={project.kind === "work" ? "Obra" : "Projeto"} /><InfoRow label="Situação" value={statusLabels[project.status] ?? project.status} /><InfoRow label="Fase" value={project.phase} /><InfoRow label="Responsável" value={project.ownerName ?? "Não definido"} /><InfoRow label="Início" value={formatDate(project.startDate)} /><InfoRow label="Prazo" value={formatDate(project.targetDate)} /></CardContent></Card>
           </TabsContent>
 
@@ -272,14 +286,19 @@ export function ProjectHub({ projectId }: { projectId: string }) {
             <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2 text-base"><ListChecks className="size-5 text-drap-600" />Tarefas vinculadas</CardTitle><p className="text-sm text-drap-500">Execução real organizada por prioridade, responsável e prazo.</p></CardHeader><CardContent>{tasksAllowed ? state.tasks.length ? <div className="space-y-3">{state.tasks.slice(0, 8).map((task) => <div key={task.id} className="flex flex-col gap-3 rounded-md border border-drap-100 bg-drap-50/70 p-4 sm:flex-row sm:items-center"><span className="grid size-9 place-items-center rounded-md bg-white text-drap-600 shadow-none">{task.status === "done" ? <CheckCircle2 className="size-4 text-drap-600" /> : <Clock3 className="size-4" />}</span><div className="min-w-0 flex-1"><p className="truncate font-medium text-drap-900">{task.title}</p><p className="mt-1 text-xs text-drap-500">{task.assigneeName ?? "Sem responsável"} · {task.dueAt ? formatDate(task.dueAt) : "Sem prazo"}</p></div><StateBadge status={task.status} /></div>)}</div> : <HonestMessage icon={ListChecks} title="Nenhuma tarefa vinculada" description="Cadastre as tarefas na plataforma para acompanhar a execução aqui." /> : <HonestMessage icon={LockKeyhole} title="Tarefas restritas" description="O administrador da empresa não liberou esta área para o seu acesso." />}</CardContent></Card>
           </TabsContent>
 
+          <TabsContent value="etapas" className="mt-6">
+            <EtapasMedicoes projectId={projectId} onChanged={() => void refreshProject()} />
+          </TabsContent>
+
           <TabsContent value="custos" className="mt-6 grid gap-6 lg:grid-cols-2">
+            <ResultadoCusto projectId={projectId} />
             <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2 text-base"><ReceiptText className="size-5 text-drap-600" />Orçamento do projeto</CardTitle></CardHeader><CardContent>{budgetAllowed ? <><p className="metric-number text-4xl font-semibold text-drap-950">{project.budgetCents !== null ? currency.format(project.budgetCents / 100) : "Não informado"}</p><p className="mt-3 text-sm leading-6 text-drap-500">Valor-base cadastrado. As composições e versões detalhadas já podem ser administradas no módulo Orçamentos.</p><Button asChild variant="outline" className="mt-5"><Link href="/?module=budgets">Abrir orçamentos</Link></Button></> : <HonestMessage icon={LockKeyhole} title="Orçamento restrito" description="Seu nível de acesso não permite visualizar valores desta obra." />}</CardContent></Card>
             <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2 text-base"><WalletCards className="size-5 text-drap-600" />Financeiro da empresa</CardTitle><p className="text-xs leading-5 text-drap-500">Estes valores são da empresa inteira, não desta obra isoladamente.</p></CardHeader><CardContent>{!financeAllowed ? <HonestMessage icon={LockKeyhole} title="Financeiro restrito" description="Seu nível de acesso não permite visualizar dados financeiros." /> : state.financial ? <div className="grid grid-cols-2 gap-3"><FinancialValue label="Saldo atual" value={state.financial.currentBalance} /><FinancialValue label="A receber" value={state.financial.receivables} /><FinancialValue label="A pagar" value={state.financial.payables} /><FinancialValue label="Projeção 30 dias" value={state.financial.projected30d} /></div> : <HonestMessage icon={CircleDollarSign} title="Integração financeira pendente" description={state.financialMessage || "Conecte a fonte financeira oficial da empresa para consultar os valores."} />}{financeAllowed ? <><p className="mt-4 text-xs text-drap-500">Centro de custo desta obra: {project.externalFinancialCostCenterId ? "vinculado" : "ainda não vinculado"}.</p><Button asChild variant="outline" className="mt-4"><Link href={`/?module=finance&project=${project.id}`}>Abrir financeiro da obra</Link></Button></> : null}</CardContent></Card>
           </TabsContent>
 
           <TabsContent value="registros" className="mt-6 space-y-6">
             {can(session, "diary") ? <DiaryWorkspace projectId={projectId} canEdit={Boolean(session.member?.permissions.diary.edit)} /> : <HonestMessage icon={LockKeyhole} title="Diário restrito" description="O administrador da empresa precisa liberar a visualização do Diário de obra para este acesso." />}
-            <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2"><ClipboardCheck className="size-5 text-drap-600" />Outros registros operacionais</CardTitle><p className="text-sm leading-6 text-drap-500">As próximas conexões serão ativadas sem inserir dados demonstrativos.</p></CardHeader><CardContent className="grid gap-3 sm:grid-cols-3"><ModuleCard title="Compras" description="Cotações, pedidos e fornecedores." status="Próxima conexão" icon={Boxes} /><ModuleCard title="Medições" description="Evolução física e aprovações." status="Próxima conexão" icon={ClipboardCheck} /><ModuleCard title="Arquivos" description="Projetos, contratos e comprovantes." status="Ativo" icon={FileStack} allowed={can(session, "files")} /></CardContent></Card>
+            {can(session, "purchases") ? <ComprasDaObra projectId={projectId} /> : <HonestMessage icon={LockKeyhole} title="Compras restritas" description="O administrador da empresa não liberou Compras para este acesso." />}
           </TabsContent>
           {can(session, "portal") && <TabsContent value="portal" className="mt-6"><PortalManager projectId={projectId} canEdit={Boolean(session.member?.permissions.portal.edit)} canManage={Boolean(session.member?.permissions.portal.edit) && (session.member?.role === "owner" || (session.member?.role === "admin" && Boolean(session.member?.permissions.team.edit)))} canReadDiary={can(session, "diary")} /></TabsContent>}
         </Tabs>

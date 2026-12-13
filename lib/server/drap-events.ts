@@ -74,8 +74,16 @@ export async function processDrapEvent(db: D1Database, eventId: string, organiza
         `UPDATE financial_charge_requests SET status = ?1,
          share_url = COALESCE(?2, share_url), last_error = CASE WHEN ?1 = 'failed' THEN 'drap_event_failed' ELSE NULL END,
          updated_at = CURRENT_TIMESTAMP
-         WHERE organization_id = ?3 AND external_charge_id = ?4`,
+         WHERE organization_id = ?3 AND external_charge_id = ?4
+         AND NOT (lower(status) IN ('paid','paga','received','recebida','confirmed','refunded','cancelled','canceled','cancelada')
+                  AND ?1 IN ('created','criada','updated','pending','pendente'))`,
       ).bind(status, shareUrl, organizationId, externalId).run();
+      // Evento fora de ordem: um "criada" que chega depois do "paga" não desfaz o pagamento.
+      // A cobrança existe e já está num estado final; o evento fica registrado e é ignorado.
+      if (!result.meta?.changes && await db.prepare("SELECT 1 AS ok FROM financial_charge_requests WHERE organization_id = ?1 AND external_charge_id = ?2").bind(organizationId, externalId).first()) {
+        await finish(db, event.id, "ignored", "stale_event");
+        return { status: "ignored" as const };
+      }
       if (!result.meta?.changes) {
         await finish(db, event.id, "failed", "charge_not_found");
         return { status: "failed" as const, error: "charge_not_found" };

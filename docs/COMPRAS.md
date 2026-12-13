@@ -52,6 +52,14 @@ Aba **Estoque** dentro de Compras. O saldo é a soma dos movimentos por produto 
 - Reenviar o mesmo formulário depois de falha de rede não lança o movimento duas vezes (chave do formulário).
 - **Estoque mínimo** por produto e local; zero desliga o aviso.
 
+### Transferência entre locais
+
+**Transferir** leva material do depósito central para uma obra, de uma obra para outra ou
+de volta. São dois movimentos (`source = transferencia`): saída na origem e entrada no
+destino, gravados no mesmo lote — se a origem não tem saldo, nenhum dos dois entra. O
+material chega ao destino pelo custo médio das entradas com custo na origem; sem entrada
+com custo, segue sem custo. A mesma chave do formulário reenviada não transfere duas vezes.
+
 ### Atenção
 
 No topo da aba, e em **Lembretes do dia**:

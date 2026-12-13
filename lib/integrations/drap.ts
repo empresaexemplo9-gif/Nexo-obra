@@ -462,8 +462,11 @@ async function fetchDrapResumo(externalCompanyId: string): Promise<FinancialSumm
 async function somarResumoPelosLancamentos(externalCompanyId: string): Promise<FinancialSummary> {
   const transactions = await fetchDrapTransactions(externalCompanyId);
   const today = new Date();
-  const todayKey = today.toISOString().slice(0, 10);
-  const thirtyDays = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // "Hoje" no calendário do Brasil. Em UTC, depois das 21h de Brasília o dia já virou e o
+  // que vence hoje era contado como vencido.
+  const diaNoBrasil = (instante: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(instante);
+  const todayKey = diaNoBrasil(today);
+  const thirtyDays = diaNoBrasil(new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000));
 
   let currentBalance = 0;
   let receivables = 0;

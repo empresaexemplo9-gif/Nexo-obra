@@ -1,5 +1,6 @@
 import { runtimeEnv as platformEnv } from "@/lib/server/runtime";
 
+import { loginBloqueado, registrarFalhaDeLogin } from "@/lib/server/login-attempts";
 import { ApiError } from "@/lib/server/api-error";
 import { getDatabase } from "@/db";
 import { ensureLoginAttemptsTable } from "@/lib/server/migrations";
@@ -247,23 +248,11 @@ export async function signInSuperAdmin(request: Request, email: string, password
   await ensureLoginAttemptsTable(db);
   const fingerprint = await loginFingerprint(request);
   const now = Date.now();
-  const attempt = await db.prepare(
-    "SELECT failed_count, window_started_at, locked_until FROM superadmin_login_attempts WHERE fingerprint = ?1",
-  ).bind(fingerprint).first<{ failed_count: number; window_started_at: number; locked_until: number }>();
-  if (attempt && attempt.locked_until > now) {
+  if (await loginBloqueado(db, fingerprint, now)) {
     throw new ApiError(429, "superadmin_login_locked", "Muitas tentativas. Aguarde 15 minutos e tente novamente.");
   }
   if (!await verifySuperAdminCredentials(email, password)) {
-    const withinWindow = attempt && now - attempt.window_started_at < SUPERADMIN_WINDOW_MS;
-    const failedCount = withinWindow ? attempt.failed_count + 1 : 1;
-    await db.prepare(
-      `INSERT INTO superadmin_login_attempts (fingerprint, failed_count, window_started_at, locked_until, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5)
-       ON CONFLICT(fingerprint) DO UPDATE SET
-         failed_count = excluded.failed_count, window_started_at = excluded.window_started_at,
-         locked_until = excluded.locked_until, updated_at = excluded.updated_at`,
-    ).bind(fingerprint, failedCount, withinWindow ? attempt.window_started_at : now,
-      failedCount >= SUPERADMIN_MAX_ATTEMPTS ? now + SUPERADMIN_WINDOW_MS : 0, now).run();
+    await registrarFalhaDeLogin(db, fingerprint, SUPERADMIN_MAX_ATTEMPTS, SUPERADMIN_WINDOW_MS, now);
     throw new ApiError(401, "invalid_superadmin_credentials", "Usuário ou senha inválidos.");
   }
   await db.prepare("DELETE FROM superadmin_login_attempts WHERE fingerprint = ?1").bind(fingerprint).run();
@@ -286,8 +275,9 @@ export function rejectCrossSiteMutation(request: Request) {
 
 export async function loginFingerprint(request: Request) {
   const ip = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0] ?? "unknown";
-  const agent = request.headers.get("user-agent") ?? "unknown";
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(`${ip.trim()}|${agent.slice(0, 180)}`));
+  // Só o endereço. O navegador (User-Agent) fazia parte da chave, e bastava trocá-lo a
+  // cada tentativa para nunca ser bloqueado.
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(ip.trim()));
   return toBase64Url(new Uint8Array(digest));
 }
 

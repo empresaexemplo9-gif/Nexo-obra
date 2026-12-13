@@ -239,6 +239,13 @@
       "when": 1794975749171,
       "tag": "0033_sharp_piledriver",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797158506165,
+      "tag": "0034_deep_kronos",
+      "breakpoints": true
     }
   ]
 }

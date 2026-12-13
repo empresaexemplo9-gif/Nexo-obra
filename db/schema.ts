@@ -350,6 +350,9 @@ export const budgetVersions = sqliteTable("budget_versions", {
   bdiPercent: real("bdi_percent").notNull().default(0),
   marginPercent: real("margin_percent").notNull().default(0),
   totalCents: integer("total_cents").notNull().default(0),
+  // Composição do BDI (administração, seguro, risco, despesa financeira, lucro e tributos)
+  // que gerou `bdi_percent`. Nulo quando o percentual foi digitado direto.
+  bdiBreakdownJson: text("bdi_breakdown_json"),
   sentAt: text("sent_at"),
   approvedAt: text("approved_at"),
   ...timestamps,
@@ -371,6 +374,12 @@ export const budgetItems = sqliteTable("budget_items", {
   unitPriceCents: integer("unit_price_cents").notNull().default(0),
   source: text("source").notNull().default("manual"),
   sourceReference: text("source_reference"),
+  // item | group. Grupo é a etapa do orçamento: não tem preço, soma os itens filhos.
+  kind: text("kind").notNull().default("item"),
+  // material | mao_de_obra | equipamento | terceiros | servico
+  costType: text("cost_type").notNull().default("servico"),
+  // Memória de cálculo da quantidade, em texto livre ("2 × (3,50 + 4,20) × 2,80").
+  calcMemory: text("calc_memory").notNull().default(""),
 }, (table) => [index("idx_budget_items_version_order").on(table.budgetVersionId, table.sortOrder)]);
 
 // Proposta comercial enviada ao cliente. O conteúdo é um documento próprio (cópia editável
@@ -447,6 +456,8 @@ export const crmOpportunities = sqliteTable("crm_opportunities", {
   nextActionAt: text("next_action_at"),
   wonProjectId: text("won_project_id").references(() => projects.id),
   lostReason: text("lost_reason"),
+  // Como o lead chegou (indicação, site, Instagram…): base da análise de conversão.
+  source: text("source").notNull().default(""),
   ...timestamps,
 }, (table) => [
   index("idx_crm_org_stage").on(table.organizationId, table.stage),
@@ -1353,3 +1364,63 @@ export const memberDelegations = sqliteTable("member_delegations", {
   updatedBy: text("updated_by").notNull(),
   updatedAt: integer("updated_at").notNull(),
 }, (table) => [index("idx_member_delegations_org").on(table.organizationId)]);
+
+// ## Estrutura da obra
+//
+// Etapas e marcos de cada projeto/obra. O avanço físico da etapa é a soma das medições
+// dela; o avanço da obra é a média das etapas ponderada pelo valor previsto (ou pelo
+// peso igual, quando nenhuma etapa tem valor). Nada aqui é digitado como percentual solto.
+export const projectStages = sqliteTable("project_stages", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").notNull().references(() => projects.id),
+  position: integer("position").notNull().default(0),
+  name: text("name").notNull(),
+  // stage | milestone
+  kind: text("kind").notNull().default("stage"),
+  plannedStart: text("planned_start"),
+  plannedEnd: text("planned_end"),
+  plannedCents: integer("planned_cents").notNull().default(0),
+  // Etapa do orçamento que originou esta etapa, quando veio de um orçamento aprovado.
+  budgetItemId: text("budget_item_id"),
+  revision: integer("revision").notNull().default(1),
+  ...timestamps,
+}, (table) => [index("idx_project_stages_org_project").on(table.organizationId, table.projectId, table.position)]);
+
+// Medição: avanço executado de uma etapa numa data. `percent` é o incremento do período;
+// a soma por etapa nunca passa de 100 (conferido no servidor, dentro do INSERT).
+export const projectMeasurements = sqliteTable("project_measurements", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").notNull().references(() => projects.id),
+  stageId: text("stage_id").notNull().references(() => projectStages.id),
+  measuredOn: text("measured_on").notNull(),
+  percent: real("percent").notNull(),
+  note: text("note").notNull().default(""),
+  // Reenvio depois de falha de rede não mede duas vezes.
+  clientKey: text("client_key").notNull(),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("idx_project_measurements_stage").on(table.stageId, table.measuredOn),
+  index("idx_project_measurements_org_project").on(table.organizationId, table.projectId, table.measuredOn),
+  uniqueIndex("uidx_project_measurements_org_key").on(table.organizationId, table.clientKey),
+]);
+
+// Histórico de relacionamento do CRM: cada contato com o cliente fica registrado na
+// oportunidade (ou só no cliente), com quem fez e quando.
+export const crmActivities = sqliteTable("crm_activities", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  opportunityId: text("opportunity_id").references(() => crmOpportunities.id),
+  clientId: text("client_id").references(() => clients.id),
+  // call | meeting | visit | email | whatsapp | note | stage_change
+  kind: text("kind").notNull(),
+  summary: text("summary").notNull(),
+  occurredAt: text("occurred_at").notNull(),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("idx_crm_activities_opportunity").on(table.opportunityId, table.occurredAt),
+  index("idx_crm_activities_org_client").on(table.organizationId, table.clientId, table.occurredAt),
+]);

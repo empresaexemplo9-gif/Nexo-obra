@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { DrapApiError, requestDrapApi } from "@/lib/integrations/drap";
-import { ApiError, apiRoute, jsonBody, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
+import { ApiError, apiRoute, auditStatement, jsonBody, type OrganizationContext, requireModulePermission, requireOrganizationContext, validationError } from "@/lib/server/backend";
 import { requireActiveDrapConnection } from "@/lib/server/drap";
 
 const objectBodySchema = z.record(z.unknown()).refine((value) => Object.keys(value).length > 0, "Body vazio");
@@ -50,9 +50,20 @@ export function drapOperationalRoute(
 export async function callOperationalDrap(
   externalCompanyId: string,
   path: string,
-  init?: { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string },
+  init?: { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string; audit?: { context: OrganizationContext; recurso: string } },
 ) {
-  const result = await requestDrapApi(externalCompanyId, path, init);
+  const { audit, ...remoto } = init ?? {};
+  const result = await requestDrapApi(externalCompanyId, path, remoto);
+  // Escrita financeira aceita pela Drap deixa rastro aqui: quem, o quê e com qual chave.
+  // O corpo não entra — pode trazer documento e conta bancária. Falha ao gravar o rastro
+  // não desfaz nem esconde a escrita remota, que já aconteceu.
+  if (audit && remoto.method && remoto.method !== "GET") {
+    try {
+      await audit.context.db.batch([auditStatement(audit.context, `drap.${audit.recurso}.${remoto.method.toLowerCase()}`, "drap_resource", path.split("?")[0].slice(0, 180), {
+        status: result.status, idempotencyKey: remoto.idempotencyKey ?? null,
+      })]);
+    } catch (erro) { console.error("DRAP Backoffice auditoria da escrita financeira falhou", erro); }
+  }
   return { data: result.data, status: result.status, retryAfter: result.retryAfter };
 }
 

@@ -56,7 +56,7 @@ export async function POST(request: Request) {
       const orcamento = await context.db.prepare("SELECT id, code, version, project_id FROM budget_versions WHERE id = ?1 AND organization_id = ?2")
         .bind(data.budgetVersionId, context.organization.id).first<{ id: string; code: string; version: number; project_id: string | null }>();
       if (!orcamento) throw new ApiError(404, "budget_not_found", "Orçamento não encontrado nesta empresa.");
-      const { results } = await context.db.prepare("SELECT description, unit, quantity, unit_cost_cents FROM budget_items WHERE budget_version_id = ?1 AND parent_item_id IS NULL ORDER BY sort_order LIMIT 200")
+      const { results } = await context.db.prepare("SELECT description, unit, quantity, unit_cost_cents FROM budget_items WHERE budget_version_id = ?1 AND kind = 'item' ORDER BY sort_order LIMIT 200")
         .bind(orcamento.id).all<{ description: string; unit: string; quantity: number; unit_cost_cents: number }>();
       for (const item of results) {
         if (!(Number(item.quantity) > 0)) continue;

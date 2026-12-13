@@ -30,8 +30,8 @@ function formaDoHash(hash: string): string {
   }
   const partes = hash.split(separador);
   const notas: string[] = [];
-  if (partes[0] !== "pbkdf2-sha256") notas.push(`a primeira parte deveria ser "pbkdf2-sha256" e veio "${partes[0]?.slice(0, 20) ?? ""}"`);
-  if (partes.length === 4 && partes[1] !== "100000") notas.push(`o número de iterações deveria ser 100000 e veio "${partes[1]?.slice(0, 12) ?? ""}"`);
+  if (partes[0] !== "pbkdf2-sha256") notas.push(`a primeira parte deveria ser "pbkdf2-sha256" e veio outra coisa (${partes[0]?.length ?? 0} caracteres)`);
+  if (partes.length === 4 && partes[1] !== "100000") notas.push(`o número de iterações deveria ser 100000 e veio outro valor`);
   if (partes.length !== 4) notas.push("o formato correto tem 4 partes: pbkdf2-sha256, iterações, sal e digest");
   if (separador === "$") notas.push('o separador "$" costuma ser expandido pelo painel: gere de novo com ":"');
   const cabeca = `O servidor recebeu ${hash.length} caracteres em ${partes.length} parte(s) separadas por "${separador}".`;

@@ -40,9 +40,12 @@ import {
   emailUrl,
   formatDateTime,
   formatMoney,
+  gerarParcelas,
   gmailUrl,
   itemTotalCents,
   newId,
+  parcelasEmCentavos,
+  parcelasProblem,
   proposalChannelLabels,
   proposalStatusLabels,
   proposalTotals,
@@ -51,6 +54,7 @@ import {
   type ProposalChannel,
   type ProposalContent,
   type ProposalItem,
+  type ProposalParcela,
   type ProposalSection,
   type ProposalStatus,
 } from "@/lib/proposals";
@@ -68,6 +72,8 @@ type Proposal = {
   issuedAt: number | null; sentAt: number | null; sentChannel: ProposalChannel | null;
   firstViewedAt: number | null; lastViewedAt: number | null; viewCount: number;
   acceptedAt: number | null; acceptedName: string | null; acceptedDocument: string | null;
+  budgetVersionId?: string | null; budgetCode?: string | null; budgetVersion?: number | null; budgetStatus?: string | null;
+  acceptance?: { budget: string; budgetPreviousStatus: string | null; project: string; projectPreviousCents: number | null; opportunities: number } | null;
   unseenNotice: boolean; createdByName: string; createdAt: number; updatedAt: number;
   link: string | null; content?: ProposalContent;
 };
@@ -193,6 +199,126 @@ function ItemsEditor({ items, onChange, disabled }: { items: ProposalItem[]; onC
         </Table>
       </div>
       {items.length < 300 ? <Button type="button" variant="outline" size="sm" className="w-fit" disabled={disabled} onClick={() => onChange([...items, { id: newId(), description: "Novo item", unit: "un", quantity: 1, unitPriceCents: 0 }])}><Plus />Adicionar item</Button> : null}
+    </div>
+  );
+}
+
+const budgetStatusLabels: Record<string, string> = { draft: "em rascunho", sent: "enviado", approved: "aprovado", rejected: "rejeitado", archived: "arquivado" };
+
+/** O que o aceite do cliente fez, sozinho, no orçamento e no projeto de origem. */
+function acceptanceNotes(proposal: Proposal): string[] {
+  const effects = proposal.acceptance;
+  if (!effects) return [];
+  const budget = proposal.budgetCode ? `Orçamento ${proposal.budgetCode}${proposal.budgetVersion ? ` v${proposal.budgetVersion}` : ""}` : "Orçamento de origem";
+  const notes: string[] = [];
+  if (effects.budget === "aprovado") notes.push(`${budget} aprovado pelo aceite.`);
+  else if (effects.budget === "nao_propagado") {
+    notes.push(effects.budgetPreviousStatus === "approved"
+      ? `${budget} já estava aprovado.`
+      : `${budget} não foi aprovado pelo aceite: estava ${budgetStatusLabels[effects.budgetPreviousStatus ?? ""] ?? effects.budgetPreviousStatus ?? "em outra situação"}. Atualize a situação dele em Orçamentos.`);
+  } else if (effects.budget === "nao_encontrado") notes.push("O orçamento de origem não existe mais; nada foi aprovado.");
+  if (effects.project === "valor_gravado") notes.push(`Valor aceito gravado no projeto${proposal.projectName ? ` ${proposal.projectName}` : ""}.`);
+  else if (effects.project === "valor_mantido" && effects.projectPreviousCents) notes.push(`O projeto já tinha valor definido (${formatMoney(effects.projectPreviousCents)}) e ele foi mantido.`);
+  if (effects.opportunities > 0) notes.push("O aceite foi anotado no histórico da oportunidade no CRM.");
+  return notes;
+}
+
+const percentText = (value: number) => value.toLocaleString("pt-BR", { maximumFractionDigits: 4 });
+
+/** Cronograma de pagamento: gera "entrada + N parcelas" e deixa ajustar cada linha. */
+function ParcelasEditor({ parcelas, totalCents, onChange, disabled }: {
+  parcelas: ProposalParcela[] | undefined; totalCents: number; onChange: (parcelas: ProposalParcela[] | undefined) => void; disabled: boolean;
+}) {
+  const [entrada, setEntrada] = useState("30");
+  const [quantidade, setQuantidade] = useState("3");
+  const [intervalo, setIntervalo] = useState("30");
+  const list = parcelas ?? [];
+  const emValor = list.length > 0 && list.every((parcela) => parcela.valorCents !== undefined);
+  const problem = parcelasProblem(parcelas, totalCents);
+  const calculadas = parcelasEmCentavos(parcelas, totalCents);
+  const update = (index: number, patch: Partial<ProposalParcela>) => onChange(list.map((parcela, position) => position === index ? { ...parcela, ...patch } : parcela));
+
+  function generate() {
+    const percentual = lerValorBrasileiro(entrada || "0");
+    if (percentual === null || percentual < 0 || percentual > 100) { toast.error("Informe a entrada entre 0 e 100%."); return; }
+    const next = gerarParcelas({ entradaPercentual: percentual, quantidade: Number(quantidade) || 0, intervaloDias: Number(intervalo) || 30 });
+    if (!next.length) { toast.error("Informe uma entrada ou ao menos uma parcela."); return; }
+    onChange(next);
+  }
+
+  // Trocar a unidade converte o que já está na tela, sem perder as linhas.
+  function switchUnit(unit: string) {
+    if (!list.length || (unit === "valor") === emValor) return;
+    if (unit === "valor") {
+      if (!calculadas.length) { toast.error("Feche a soma em 100% antes de passar para valores."); return; }
+      onChange(list.map((parcela, index) => ({ id: parcela.id, descricao: parcela.descricao, valorCents: Math.max(1, calculadas[index].valorCents), ...(parcela.data ? { data: parcela.data } : { vencimentoDias: parcela.vencimentoDias ?? 0 }) })));
+      return;
+    }
+    let restante = 1_000_000;
+    onChange(list.map((parcela, index) => {
+      const unidades = index === list.length - 1 ? restante : Math.min(restante, totalCents > 0 ? Math.round((parcela.valorCents ?? 0) * 1_000_000 / totalCents) : 0);
+      restante -= unidades;
+      return { id: parcela.id, descricao: parcela.descricao, percentual: Math.max(1, unidades) / 10_000, ...(parcela.data ? { data: parcela.data } : { vencimentoDias: parcela.vencimentoDias ?? 0 }) };
+    }));
+  }
+
+  return (
+    <div className="grid gap-3">
+      <div>
+        <h3 className="text-sm font-semibold">Cronograma de pagamento</h3>
+        <p className="mt-1 text-sm text-drap-500">Opcional. As parcelas aparecem na proposta do cliente e ficam guardadas no aceite.</p>
+      </div>
+      {!disabled ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <div><label htmlFor="par-entrada" className="mb-1.5 block text-sm font-medium">Entrada (%)</label><Input id="par-entrada" inputMode="decimal" value={entrada} onChange={(event) => setEntrada(event.target.value)} className="w-24 text-right tabular-nums" /></div>
+          <div><label htmlFor="par-quantidade" className="mb-1.5 block text-sm font-medium">Parcelas</label><Input id="par-quantidade" type="number" min={0} max={59} value={quantidade} onChange={(event) => setQuantidade(event.target.value)} className="w-24 text-right tabular-nums" /></div>
+          <div><label htmlFor="par-intervalo" className="mb-1.5 block text-sm font-medium">A cada (dias)</label><Input id="par-intervalo" type="number" min={1} max={365} value={intervalo} onChange={(event) => setIntervalo(event.target.value)} className="w-28 text-right tabular-nums" /></div>
+          <Button type="button" variant="outline" onClick={generate}>{list.length ? "Gerar de novo" : "Gerar parcelas"}</Button>
+          {list.length ? <div><label htmlFor="par-unidade" className="mb-1.5 block text-sm font-medium">Parcelas em</label><NativeSelect id="par-unidade" value={emValor ? "valor" : "percentual"} onChange={(event) => switchUnit(event.target.value)}><option value="percentual">Percentual</option><option value="valor">Valor (R$)</option></NativeSelect></div> : null}
+        </div>
+      ) : null}
+      {list.length ? (
+        <>
+          <div className="overflow-x-auto rounded-md border border-drap-200">
+            <Table className="min-w-[46rem]">
+              <TableHeader><TableRow><TableHead className="min-w-56">Parcela</TableHead><TableHead className="w-32 text-right">{emValor ? "Valor (R$)" : "Percentual (%)"}</TableHead><TableHead className="w-72">Vencimento</TableHead><TableHead className="w-32 text-right">Valor</TableHead><TableHead className="w-12"><span className="sr-only">Remover</span></TableHead></TableRow></TableHeader>
+              <TableBody>
+                {list.map((parcela, index) => (
+                  <TableRow key={parcela.id}>
+                    <TableCell><Input aria-label={`Descrição da parcela ${index + 1}`} value={parcela.descricao} disabled={disabled} maxLength={120} onChange={(event) => update(index, { descricao: event.target.value })} /></TableCell>
+                    <TableCell>{parcela.valorCents !== undefined
+                      ? <MoneyInput label={`Valor da parcela ${index + 1}`} cents={parcela.valorCents} disabled={disabled} onChange={(cents) => update(index, { valorCents: cents })} />
+                      : <Input aria-label={`Percentual da parcela ${index + 1}`} type="number" min={0} max={100} step="any" value={parcela.percentual ?? 0} disabled={disabled} className="text-right tabular-nums" onChange={(event) => update(index, { percentual: Math.max(0, Math.min(100, Number(event.target.value) || 0)) })} />}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-2">
+                        <NativeSelect aria-label={`Tipo de vencimento da parcela ${index + 1}`} value={parcela.data !== undefined ? "data" : "dias"} disabled={disabled} onChange={(event) => onChange(list.map((current, position) => {
+                          if (position !== index) return current;
+                          const { vencimentoDias, data, ...rest } = current;
+                          return event.target.value === "data" ? { ...rest, data: data ?? new Date(Date.now() + (vencimentoDias ?? 0) * 86_400_000).toISOString().slice(0, 10) } : { ...rest, vencimentoDias: vencimentoDias ?? 0 };
+                        }))}><option value="dias">Dias após o aceite</option><option value="data">Data fixa</option></NativeSelect>
+                        {parcela.data !== undefined
+                          ? <Input aria-label={`Data de vencimento da parcela ${index + 1}`} type="date" value={parcela.data} disabled={disabled} onChange={(event) => update(index, { data: event.target.value })} className="w-40" />
+                          : <Input aria-label={`Dias até o vencimento da parcela ${index + 1}`} type="number" min={0} max={3650} value={parcela.vencimentoDias ?? 0} disabled={disabled} className="w-24 text-right tabular-nums" onChange={(event) => update(index, { vencimentoDias: Math.max(0, Math.min(3650, Math.floor(Number(event.target.value) || 0))) })} />}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right font-medium tabular-nums">{calculadas[index] ? formatMoney(calculadas[index].valorCents) : "—"}</TableCell>
+                    <TableCell><Button type="button" variant="ghost" size="icon" disabled={disabled} onClick={() => onChange(list.length === 1 ? undefined : list.filter((_, position) => position !== index))} aria-label={`Remover a parcela ${index + 1}`}><Trash2 /></Button></TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          {problem ? <p role="alert" className="text-sm text-drap-danger">{problem}</p>
+            : <p className="text-sm text-drap-500">{emValor ? "As parcelas somam" : `${percentText(100)}% em ${list.length} ${list.length === 1 ? "parcela" : "parcelas"}:`} {formatMoney(totalCents)}, o total da proposta.</p>}
+          {!disabled ? (
+            <div className="flex flex-wrap gap-2">
+              {list.length < 60 ? <Button type="button" variant="outline" size="sm" onClick={() => onChange([...list, emValor ? { id: newId(), descricao: `Parcela ${list.length + 1}`, valorCents: 1, vencimentoDias: 0 } : { id: newId(), descricao: `Parcela ${list.length + 1}`, percentual: 1, vencimentoDias: 0 }])}><Plus />Adicionar parcela</Button> : null}
+              <Button type="button" variant="ghost" size="sm" onClick={() => onChange(undefined)}><X />Remover cronograma</Button>
+            </div>
+          ) : null}
+        </>
+      ) : disabled ? <p className="text-sm text-drap-500">Esta proposta não tem cronograma de pagamento.</p> : null}
     </div>
   );
 }
@@ -422,6 +548,7 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
       </div>
 
       {proposal.status === "accepted" ? <div role="status" className="flex items-start gap-3 rounded-md border border-drap-success bg-drap-success px-4 py-3 text-sm text-white"><CheckCircle2 className="mt-0.5 size-5 shrink-0" /><p>Aceita por <strong>{proposal.acceptedName}</strong> em {formatDateTime(proposal.acceptedAt!)}. A proposta está travada; o aceite guarda a versão exata que o cliente leu.</p></div> : null}
+      {proposal.status === "accepted" && acceptanceNotes(proposal).length ? <ul role="status" aria-label="O que o aceite atualizou" className="grid gap-1 rounded-md border border-drap-200 bg-card px-4 py-3 text-sm text-drap-950">{acceptanceNotes(proposal).map((note) => <li key={note}>{note}</li>)}</ul> : null}
       {proposal.status === "sent" && canEdit ? <p className="rounded-md border border-drap-warning bg-drap-warning px-4 py-2 text-sm text-drap-950">Já enviada: o que você salvar aparece para o cliente no mesmo link, com o aviso de que a proposta foi atualizada.</p> : null}
       {scheduledDue ? <div role="status" className="flex flex-wrap items-center gap-3 rounded-md border border-drap-accent bg-drap-accent px-4 py-3 text-sm text-white"><CalendarClock className="size-5" /><p className="flex-1">Hora de enviar: agendada para {formatDateTime(proposal.scheduledAt!)} por {proposal.scheduledChannel === "whatsapp" ? "WhatsApp" : "e-mail"}.</p><Button size="sm" variant="secondary" onClick={() => void send(proposal.scheduledChannel ?? "whatsapp")} disabled={Boolean(busy)}>Enviar agora</Button></div> : null}
 
@@ -447,6 +574,12 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
                     <div className="flex items-center justify-between gap-3 border-t border-drap-300 pt-2 text-base font-semibold"><span>Total</span><span className="tabular-nums">{formatMoney(totals.totalCents)}</span></div>
                   </div>
                 </div>
+                <ParcelasEditor parcelas={draft.content.parcelas} totalCents={totals.totalCents} disabled={locked} onChange={(parcelas) => {
+                  // Sem parcelas o campo sai do conteúdo: proposta sem cronograma fica igual às antigas.
+                  const { parcelas: _anterior, ...rest } = draft.content;
+                  void _anterior;
+                  setDraft({ ...draft, content: parcelas?.length ? { ...rest, parcelas } : rest });
+                }} />
                 <div className="grid gap-2"><h3 className="text-sm font-semibold">Depois dos valores</h3><SectionsEditor label="depois dos valores" sections={draft.content.sectionsAfter} disabled={locked} onChange={(sectionsAfter) => setContent({ sectionsAfter })} /></div>
                 <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
                   <div><label htmlFor="ed-fechamento" className="mb-1.5 block text-sm font-medium">Fechamento</label><Textarea id="ed-fechamento" value={draft.content.closing} disabled={locked} maxLength={2000} rows={3} onChange={(event) => setContent({ closing: event.target.value })} /></div>
@@ -594,7 +727,7 @@ export function ProposalsWorkspace({ projects, clients, query, canEdit, organiza
                     <TableCell>{proposal.recipientName || proposal.clientName || <span className="text-drap-500">Sem cliente</span>}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatMoney(proposal.totalCents)}</TableCell>
                     <TableCell><StatusBadge proposal={proposal} /></TableCell>
-                    <TableCell className="pr-5 text-sm text-drap-500">{proposal.acceptedAt ? `Aceita em ${formatDateTime(proposal.acceptedAt)}` : proposal.lastViewedAt ? `Aberta em ${formatDateTime(proposal.lastViewedAt)}` : proposal.sentAt ? `Enviada em ${formatDateTime(proposal.sentAt)}` : proposal.scheduledAt ? `Envio em ${formatDateTime(proposal.scheduledAt)}` : `Editada em ${formatDateTime(proposal.updatedAt)}`}</TableCell>
+                    <TableCell className="pr-5 text-sm text-drap-500">{proposal.acceptedAt ? `Aceita em ${formatDateTime(proposal.acceptedAt)}${proposal.acceptance?.budget === "aprovado" ? " · orçamento aprovado" : ""}` : proposal.lastViewedAt ? `Aberta em ${formatDateTime(proposal.lastViewedAt)}` : proposal.sentAt ? `Enviada em ${formatDateTime(proposal.sentAt)}` : proposal.scheduledAt ? `Envio em ${formatDateTime(proposal.scheduledAt)}` : `Editada em ${formatDateTime(proposal.updatedAt)}`}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

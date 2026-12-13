@@ -82,15 +82,19 @@ export type ProposalRow = {
   accepted_at: number | null; accepted_name: string | null; accepted_document: string | null;
   notice_ack_at: number | null; created_by_name: string; created_at: number; updated_at: number;
   project_name: string | null; client_name: string | null;
+  budget_code: string | null; budget_version: number | null; budget_status: string | null; acceptance_json: string | null;
 };
 
 export const proposalSelect = `SELECT pr.id, pr.organization_id, pr.project_id, pr.client_id, pr.budget_version_id, pr.code, pr.title,
   pr.recipient_name, pr.recipient_email, pr.recipient_phone, pr.content_json, pr.total_cents, pr.validity_days, pr.status,
   pr.link_nonce, pr.scheduled_at, pr.scheduled_channel, pr.issued_at, pr.sent_at, pr.sent_channel, pr.first_viewed_at,
   pr.last_viewed_at, pr.view_count, pr.accepted_at, pr.accepted_name, pr.accepted_document, pr.notice_ack_at,
-  pr.created_by_name, pr.created_at, pr.updated_at, p.name AS project_name, c.name AS client_name
+  pr.created_by_name, pr.created_at, pr.updated_at, p.name AS project_name, c.name AS client_name,
+  b.code AS budget_code, b.version AS budget_version, b.status AS budget_status,
+  (SELECT ae.metadata_json FROM audit_events ae WHERE ae.id = 'aceite:' || pr.id AND ae.organization_id = pr.organization_id) AS acceptance_json
   FROM proposals pr
   LEFT JOIN projects p ON p.id = pr.project_id AND p.organization_id = pr.organization_id
+  LEFT JOIN budget_versions b ON b.id = pr.budget_version_id AND b.organization_id = pr.organization_id
   LEFT JOIN clients c ON c.id = pr.client_id AND c.organization_id = pr.organization_id`;
 
 /** Conteúdo guardado é sempre revalidado: uma linha corrompida não vira tela quebrada. */
@@ -98,6 +102,40 @@ export function parseContent(json: string): ProposalContent {
   const parsed = proposalContentSchema.safeParse(JSON.parse(json));
   if (!parsed.success) throw new ApiError(500, "proposal_content_invalid", "O conteúdo desta proposta está ilegível.");
   return parsed.data;
+}
+
+// ─── EFEITOS DO ACEITE ───
+//
+// O aceite do cliente aprova o orçamento de origem (se estava enviado) e grava o valor no
+// projeto (se ainda não havia valor). O que aconteceu fica no evento de auditoria
+// `aceite:<id da proposta>`, escrito no mesmo lote do aceite; a tela da equipe lê dali.
+
+export const acceptanceAuditId = (proposalId: string) => `aceite:${proposalId}`;
+
+export type AcceptanceEffects = {
+  /** aprovado | nao_propagado | nao_encontrado | sem_orcamento */
+  budget: string;
+  /** Situação do orçamento no instante do aceite; explica por que não foi aprovado. */
+  budgetPreviousStatus: string | null;
+  /** valor_gravado | valor_mantido | sem_projeto */
+  project: string;
+  projectPreviousCents: number | null;
+  /** Oportunidades do CRM ligadas ao projeto que receberam a anotação do aceite. */
+  opportunities: number;
+};
+
+export function acceptanceEffects(json: string | null): AcceptanceEffects | null {
+  if (!json) return null;
+  try {
+    const data = JSON.parse(json) as Record<string, unknown>;
+    return {
+      budget: String(data.orcamento ?? "sem_orcamento"),
+      budgetPreviousStatus: typeof data.orcamentoSituacaoAnterior === "string" ? data.orcamentoSituacaoAnterior : null,
+      project: String(data.projeto ?? "sem_projeto"),
+      projectPreviousCents: typeof data.projetoValorAnteriorCents === "number" ? data.projetoValorAnteriorCents : null,
+      opportunities: Number(data.oportunidades ?? 0),
+    };
+  } catch { return null; }
 }
 
 /** O que a tela da equipe recebe. O link só vai quando a proposta pode ser aberta. */
@@ -113,6 +151,10 @@ export async function proposalResponse(row: ProposalRow, origin: string, withCon
     clientId: row.client_id,
     clientName: row.client_name,
     budgetVersionId: row.budget_version_id,
+    budgetCode: row.budget_code,
+    budgetVersion: row.budget_version === null || row.budget_version === undefined ? null : Number(row.budget_version),
+    budgetStatus: row.budget_status,
+    acceptance: row.status === "accepted" ? acceptanceEffects(row.acceptance_json) : null,
     recipientName: row.recipient_name,
     recipientEmail: row.recipient_email,
     recipientPhone: row.recipient_phone,

@@ -40,7 +40,26 @@ export const proposalItemSchema = z.object({
   unitPriceCents: z.number().int().min(0).max(100_000_000_000),
 }).strict();
 
-export const proposalContentSchema = z.object({
+// Parcela do cronograma de pagamento. O valor vem em percentual do total OU em centavos, e
+// o vencimento em dias depois do aceite OU em data fixa — nunca os dois ao mesmo tempo.
+// O percentual aceita até quatro casas para que "três parcelas iguais" feche em 100.
+export const proposalParcelaSchema = z.object({
+  id: z.string().trim().min(1).max(40),
+  descricao: text(120).min(1, "Descreva a parcela."),
+  percentual: z.number().finite().gt(0, "O percentual da parcela precisa ser maior que zero.").max(100, "O percentual da parcela não passa de 100.").optional(),
+  valorCents: z.number().int().min(1, "O valor da parcela precisa ser maior que zero.").max(100_000_000_000).optional(),
+  vencimentoDias: z.number().int().min(0).max(3650).optional(),
+  data: z.string().date("Use a data no formato AAAA-MM-DD.").optional(),
+}).strict().superRefine((value, issue) => {
+  if ((value.percentual === undefined) === (value.valorCents === undefined)) {
+    issue.addIssue({ code: "custom", path: ["percentual"], message: "Informe o percentual ou o valor da parcela, não os dois." });
+  }
+  if ((value.vencimentoDias === undefined) === (value.data === undefined)) {
+    issue.addIssue({ code: "custom", path: ["vencimentoDias"], message: "Informe o vencimento em dias após o aceite ou em data, não os dois." });
+  }
+});
+
+const proposalContentShape = z.object({
   heading: text(160),
   sectionsBefore: z.array(proposalSectionSchema).max(20),
   itemsTitle: text(120),
@@ -48,11 +67,21 @@ export const proposalContentSchema = z.object({
   discountCents: z.number().int().min(0).max(100_000_000_000),
   sectionsAfter: z.array(proposalSectionSchema).max(20),
   closing: text(2000),
+  /** Cronograma de pagamento. Ausente em proposta antiga e em proposta sem parcelamento. */
+  parcelas: z.array(proposalParcelaSchema).max(60).optional(),
 }).strict();
 
 export type ProposalSection = z.infer<typeof proposalSectionSchema>;
 export type ProposalItem = z.infer<typeof proposalItemSchema>;
-export type ProposalContent = z.infer<typeof proposalContentSchema>;
+export type ProposalParcela = z.infer<typeof proposalParcelaSchema>;
+export type ProposalContent = z.infer<typeof proposalContentShape>;
+
+// O cronograma tem de fechar com o total da própria proposta, sem tolerância: a conta é
+// refeita aqui, no servidor, com os itens que vieram no mesmo conteúdo.
+export const proposalContentSchema = proposalContentShape.superRefine((content, issue) => {
+  const problem = parcelasProblem(content.parcelas, proposalTotals(content).totalCents);
+  if (problem) issue.addIssue({ code: "custom", path: ["parcelas"], message: problem });
+});
 
 export function newId() {
   return crypto.randomUUID().slice(0, 12);
@@ -87,6 +116,96 @@ export function proposalTotals(content: Pick<ProposalContent, "items" | "discoun
   const subtotalCents = content.items.reduce((sum, item) => sum + itemTotalCents(item), 0);
   const discountCents = Math.min(content.discountCents, subtotalCents);
   return { subtotalCents, discountCents, totalCents: subtotalCents - discountCents };
+}
+
+// ─── CRONOGRAMA DE PAGAMENTO ───
+
+/** Percentual em décimos de milésimo (inteiro), para somar sem erro de ponto flutuante. */
+const percentUnits = (percentual: number) => Math.round(percentual * 10_000);
+const FULL_PERCENT = 1_000_000;
+
+/**
+ * Diz por que o cronograma não fecha com o total, ou null quando está certo.
+ * Percentuais somam exatamente 100; valores somam exatamente o total, centavo a centavo.
+ */
+export function parcelasProblem(parcelas: ProposalParcela[] | undefined, totalCents: number): string | null {
+  if (!parcelas?.length) return null;
+  const emPercentual = parcelas.filter((parcela) => parcela.percentual !== undefined).length;
+  if (emPercentual !== 0 && emPercentual !== parcelas.length) {
+    return "Use percentual em todas as parcelas ou valor em todas.";
+  }
+  if (emPercentual) {
+    if (parcelas.some((parcela) => Math.abs(parcela.percentual! * 10_000 - percentUnits(parcela.percentual!)) > 1e-6)) {
+      return "O percentual da parcela aceita até quatro casas decimais.";
+    }
+    const soma = parcelas.reduce((sum, parcela) => sum + percentUnits(parcela.percentual!), 0);
+    if (soma !== FULL_PERCENT) {
+      return `Os percentuais das parcelas somam ${(soma / 10_000).toLocaleString("pt-BR", { maximumFractionDigits: 4 })}%. A soma precisa ser 100%.`;
+    }
+    return null;
+  }
+  const soma = parcelas.reduce((sum, parcela) => sum + (parcela.valorCents ?? 0), 0);
+  if (soma !== totalCents) {
+    return `As parcelas somam ${formatMoney(soma)} e o total da proposta é ${formatMoney(totalCents)}. Ajuste as parcelas.`;
+  }
+  return null;
+}
+
+export type ParcelaCalculada = {
+  id: string; descricao: string; valorCents: number;
+  /** Como o vencimento foi combinado. */
+  vencimentoDias: number | null; data: string | null;
+};
+
+/**
+ * Parcelas em centavos a partir do total. Em percentual, cada parcela é arredondada ao
+ * centavo e a última absorve o resto, de modo que a soma é sempre exatamente o total.
+ * Devolve lista vazia quando não há cronograma ou quando ele não fecha com o total.
+ */
+export function parcelasEmCentavos(parcelas: ProposalParcela[] | undefined, totalCents: number): ParcelaCalculada[] {
+  if (!parcelas?.length || parcelasProblem(parcelas, totalCents)) return [];
+  const share = (parcela: ProposalParcela, round: (value: number) => number) =>
+    parcela.valorCents ?? round(totalCents * percentUnits(parcela.percentual!) / FULL_PERCENT);
+  const compute = (round: (value: number) => number) => {
+    let restante = totalCents;
+    return parcelas.map((parcela, index) => {
+      const valorCents = index === parcelas.length - 1 ? restante : share(parcela, round);
+      restante -= valorCents;
+      return { id: parcela.id, descricao: parcela.descricao, valorCents, vencimentoDias: parcela.vencimentoDias ?? null, data: parcela.data ?? null };
+    });
+  };
+  const arredondado = compute(Math.round);
+  // Total minúsculo com muitas parcelas: arredondar para cima poderia deixar a última
+  // negativa. Truncando, o resto que sobra para a última nunca é negativo.
+  return arredondado[arredondado.length - 1].valorCents < 0 ? compute(Math.floor) : arredondado;
+}
+
+/** "Entrada + N parcelas": entrada em percentual e o restante dividido em partes iguais. */
+export function gerarParcelas(input: { entradaPercentual: number; quantidade: number; intervaloDias: number }): ProposalParcela[] {
+  const quantidade = Math.max(0, Math.min(59, Math.floor(input.quantidade)));
+  const entrada = quantidade === 0 ? FULL_PERCENT : Math.max(0, Math.min(FULL_PERCENT, percentUnits(input.entradaPercentual)));
+  const intervalo = Math.max(1, Math.min(365, Math.floor(input.intervaloDias)));
+  const parcelas: ProposalParcela[] = [];
+  if (entrada > 0) parcelas.push({ id: newId(), descricao: quantidade ? "Entrada" : "Pagamento único", percentual: entrada / 10_000, vencimentoDias: 0 });
+  const restante = FULL_PERCENT - entrada;
+  if (quantidade > 0 && restante > 0) {
+    const base = Math.floor(restante / quantidade);
+    for (let index = 0; index < quantidade; index += 1) {
+      const unidades = index === quantidade - 1 ? restante - base * (quantidade - 1) : base;
+      parcelas.push({ id: newId(), descricao: `Parcela ${index + 1} de ${quantidade}`, percentual: unidades / 10_000, vencimentoDias: intervalo * (index + 1) });
+    }
+  }
+  return parcelas;
+}
+
+/** "na assinatura", "30 dias após o aceite" ou a data por extenso. */
+export function parcelaVencimento(parcela: Pick<ParcelaCalculada, "vencimentoDias" | "data">) {
+  if (parcela.data) {
+    const [year, month, day] = parcela.data.split("-").map(Number);
+    return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("pt-BR", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  }
+  if (!parcela.vencimentoDias) return "No aceite";
+  return parcela.vencimentoDias === 1 ? "1 dia após o aceite" : `${parcela.vencimentoDias} dias após o aceite`;
 }
 
 export const formatMoney = (cents: number) =>

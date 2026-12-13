@@ -1,4 +1,5 @@
 import { getDatabase } from "@/db";
+import { rejectCrossSiteMutation } from "@/lib/server/superadmin";
 import { assertPlatformAccess } from "@/lib/server/platform-access";
 import {
   ApiError,
@@ -52,6 +53,7 @@ async function currentIdentity(request: Request) {
 
 export async function POST(request: Request, route: RouteContext) {
   return apiRoute(async () => {
+    rejectCrossSiteMutation(request);
     const existing = await currentIdentity(request);
     if (existing?.scope === "maintenance") throw new ApiError(403, "maintenance_scope", "O acesso de manutenção permanece isolado do ambiente dos clientes.");
     if (existing?.scope === "superadmin") throw new ApiError(403, "superadmin_scope", "O superadministrador já opera todas as empresas. Saia do painel para aceitar um convite com sua conta pessoal.");
