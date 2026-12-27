@@ -35,16 +35,16 @@ export const fatorDePreco = (bdiPercent: number, marginPercent: number) => (1 + 
 export type ItemRow = {
   id: string; parent_item_id: string | null; sort_order: number; code: string | null; description: string; unit: string;
   quantity: number; unit_cost_cents: number; unit_price_cents: number; source: string; source_reference: string | null;
-  kind: string; cost_type: string; calc_memory: string; total_cents: number; cost_total_cents: number;
+  kind: string; cost_type: string; calc_memory: string; takeoff_json?: string | null; product_id?: string | null; total_cents: number; cost_total_cents: number;
 };
 
 export const itemSelect = `SELECT id, parent_item_id, sort_order, code, description, unit, quantity, unit_cost_cents, unit_price_cents,
-  source, source_reference, kind, cost_type, calc_memory,
+  source, source_reference, kind, cost_type, calc_memory, takeoff_json, product_id,
   ${TOTAL_DA_LINHA_SQL} AS total_cents, ${CUSTO_DA_LINHA_SQL} AS cost_total_cents
   FROM budget_items`;
 
 export type ItemResposta = LinhaOrcamento & {
-  source: string; sourceReference: string | null; sortOrder: number; calcMemory: string;
+  source: string; sourceReference: string | null; sortOrder: number; calcMemory: string; takeoff?: import("@/lib/levantamento").OrigemPiso; productId?: string;
   /** Só na etapa: soma dos itens filhos. */
   subtotalCents?: number; costSubtotalCents?: number; itemCount?: number;
 };
@@ -66,6 +66,7 @@ export function montarLinhas(rows: readonly ItemRow[]): ItemResposta[] {
       code: row.code, description: row.description, unit: row.unit, quantity: row.quantity,
       unitCostCents: grupo ? 0 : row.unit_cost_cents, unitPriceCents: grupo ? 0 : row.unit_price_cents,
       totalCents: grupo ? 0 : row.total_cents, costTotalCents: grupo ? 0 : row.cost_total_cents,
+      ...(row.takeoff_json ? { takeoff: JSON.parse(row.takeoff_json) } : {}), ...(row.product_id ? { productId: row.product_id } : {}),
       costType: tipoDeCusto(row.cost_type), source: row.source, sourceReference: row.source_reference, sortOrder: row.sort_order, calcMemory: row.calc_memory ?? "",
     };
   });

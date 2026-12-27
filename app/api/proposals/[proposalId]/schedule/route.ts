@@ -1,3 +1,4 @@
+import { camposRevisao,validarRevisao } from "@/lib/server/conferencia-proposta";
 import { z } from "zod";
 
 import { ApiError, apiRoute, auditStatement, ensureFound, jsonBody, requireModulePermission, requireOrganizationContext, validationError, requireFerramenta } from "@/lib/server/backend";
@@ -12,7 +13,7 @@ type RouteContext = { params: Promise<{ proposalId: string }> };
 // lembretes e no topo da aba Propostas, com o botão que abre o canal com tudo pronto.
 // Enquanto agendada, o link continua fora do ar: o cliente não lê antes da hora.
 
-const scheduleSchema = z.object({
+const scheduleSchema = z.object({ ...camposRevisao,
   channel: z.enum(["email", "whatsapp"]),
   at: z.string().datetime({ offset: true, message: "Informe data e hora válidas." }),
 }).strict();
@@ -40,14 +41,15 @@ export async function POST(request: Request, route: RouteContext) {
     if (current.status !== "draft" && current.status !== "scheduled") {
       throw new ApiError(409, "proposal_not_schedulable", "Só rascunho pode ser agendado. Esta proposta já foi enviada.");
     }
+    await validarRevisao(context,current,parsed.data);
     if (parseContent(current.content_json).items.length === 0) {
       throw new ApiError(409, "proposal_empty", "Inclua ao menos um item no investimento antes de agendar.");
     }
     if (parsed.data.channel === "email" && !current.recipient_email) throw new ApiError(409, "recipient_email_missing", "Informe o e-mail do cliente antes de agendar por e-mail.");
     const result = await context.db.batch([
-      context.db.prepare("UPDATE proposals SET status = 'scheduled', scheduled_at = ?1, scheduled_channel = ?2, updated_at = ?3 WHERE id = ?4 AND organization_id = ?5 AND status IN ('draft', 'scheduled')")
-        .bind(at, parsed.data.channel, now, proposalId, context.organization.id),
-      auditStatement(context, "proposal.scheduled", "proposal", proposalId, { at, channel: parsed.data.channel }),
+      context.db.prepare("UPDATE proposals SET status = 'scheduled', scheduled_at = ?1, scheduled_channel = ?2, updated_at = ?3 WHERE id = ?4 AND organization_id = ?5 AND updated_at=?6 AND status IN ('draft', 'scheduled')")
+        .bind(at, parsed.data.channel, now, proposalId, context.organization.id,current.updated_at),
+      auditStatement(context, "proposal.scheduled", "proposal", proposalId, { at, channel: parsed.data.channel, reviewed:!!parsed.data.reviewed }),
     ]);
     if (!result[0]?.meta?.changes) throw new ApiError(409, "proposal_locked", "A proposta mudou de situação. Recarregue.");
     return Response.json({ proposal: await proposalResponse(await load(context, proposalId), new URL(request.url).origin, true) });

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { ApiError, apiRoute, auditStatement, ensureFound, jsonBody, requireModulePermission, requireOrganizationContext, validationError, requireFerramenta } from "@/lib/server/backend";
 import { newLinkNonce, nextProposalCode, proposalResponse, proposalSelect, type ProposalRow } from "@/lib/server/proposals";
-import { defaultProposalContent, newId, proposalTotals, type ProposalItem } from "@/lib/proposals";
+import { defaultProposalContent, proposalContentSchema, newId, proposalTotals, type ProposalItem } from "@/lib/proposals";
 
 export const dynamic = "force-dynamic";
 
@@ -49,10 +49,10 @@ export async function POST(request: Request) {
       const budget = ensureFound(await db.prepare("SELECT id, project_id FROM budget_versions WHERE id = ?1 AND organization_id = ?2")
         .bind(data.budgetVersionId, organization.id).first<{ id: string; project_id: string | null }>(), "Orçamento");
       projectId = budget.project_id ?? projectId;
-      const rows = await db.prepare("SELECT description, unit, quantity, unit_price_cents FROM budget_items WHERE budget_version_id = ?1 AND kind = 'item' ORDER BY sort_order")
-        .bind(budget.id).all<{ description: string; unit: string; quantity: number; unit_price_cents: number }>();
+      const rows = await db.prepare("SELECT id, description, unit, quantity, unit_price_cents FROM budget_items WHERE budget_version_id = ?1 AND kind = 'item' ORDER BY sort_order")
+        .bind(budget.id).all<{ id: string; description: string; unit: string; quantity: number; unit_price_cents: number }>();
       items = rows.results.map((row) => ({
-        id: newId(), description: row.description.slice(0, 500), unit: (row.unit || "un").slice(0, 20),
+        id: row.id.length <= 40 ? row.id : newId(), description: row.description.slice(0, 500), unit: (row.unit || "un").slice(0, 20),
         quantity: Number(row.quantity), unitPriceCents: Number(row.unit_price_cents),
       }));
     }
@@ -69,7 +69,9 @@ export async function POST(request: Request) {
         .bind(clientId, organization.id).first<ClientRow>(), "Cliente");
     }
 
-    const content = defaultProposalContent(items);
+    const parsedContent = proposalContentSchema.safeParse(defaultProposalContent(items));
+    if (!parsedContent.success) throw validationError(parsedContent.error.flatten().fieldErrors);
+    const content = parsedContent.data;
     const now = Date.now();
     const id = crypto.randomUUID();
     // Duas propostas criadas no mesmo instante disputam o mesmo número; a segunda tenta de novo.

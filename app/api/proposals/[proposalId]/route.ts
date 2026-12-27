@@ -68,11 +68,16 @@ export async function PATCH(request: Request, route: RouteContext) {
       add("total_cents", proposalTotals(data.content).totalCents);
     }
     add("updated_at", Date.now());
-    values.push(proposalId, context.organization.id);
+    values.push(proposalId, context.organization.id,current.updated_at,current.status);
     // O status entra no WHERE: aceite e edição ao mesmo tempo não podem os dois vencer.
     const result = await context.db.batch([
-      context.db.prepare(`UPDATE proposals SET ${columns.join(", ")} WHERE id = ?${values.length - 1} AND organization_id = ?${values.length} AND status NOT IN ('accepted', 'cancelled')`)
+      context.db.prepare(`UPDATE proposals SET ${columns.join(", ")} WHERE id = ?${values.length - 3} AND organization_id = ?${values.length-2} AND updated_at = ?${values.length-1} AND status = ?${values.length} AND status NOT IN ('accepted', 'cancelled')`)
         .bind(...values),
+      ...(current.status==="sent"?[context.db.prepare(`INSERT INTO proposal_revisions(id,organization_id,proposal_id,snapshot_json,author_name,saved_at)
+        SELECT ?1,?2,?3,?4,?5,?6 WHERE changes()=1`)
+        .bind(crypto.randomUUID(),context.organization.id,proposalId,JSON.stringify({title:current.title,recipientName:current.recipient_name,
+          content:JSON.parse(current.content_json),totalCents:current.total_cents,issuedAt:current.issued_at,validityDays:current.validity_days,
+          updatedAt:current.updated_at,sentAt:current.sent_at}),context.user.displayName,Date.now())]:[]),
       auditStatement(context, "proposal.updated", "proposal", proposalId, { fields: Object.keys(data) }),
     ]);
     if (!result[0]?.meta?.changes) throw new ApiError(409, "proposal_locked", "A proposta mudou de situação enquanto você editava. Recarregue.");

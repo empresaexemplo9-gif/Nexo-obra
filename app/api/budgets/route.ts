@@ -16,7 +16,10 @@ export async function GET(request: Request) {
   return apiRoute(async () => {
     const context = await requireOrganizationContext(request);
     requireModulePermission(context, "budgets", "view");
-    const result = await context.db.prepare(`${budgetSelect} WHERE b.organization_id = ?1 ORDER BY b.updated_at DESC LIMIT 100`).bind(context.organization.id).all<BudgetRow>();
+    const projectId=new URL(request.url).searchParams.get("projectId");
+    const selectedId=new URL(request.url).searchParams.get("selectedId")||"";
+    const result=projectId ? await context.db.prepare(`${budgetSelect} WHERE b.organization_id=?1 AND b.project_id=?2 ORDER BY b.updated_at DESC`).bind(context.organization.id,projectId).all<BudgetRow>()
+      : await context.db.prepare(`${budgetSelect} WHERE b.organization_id = ?1 ORDER BY (b.id=?2) DESC,b.updated_at DESC LIMIT 100`).bind(context.organization.id,selectedId).all<BudgetRow>();
     return Response.json({ budgets: result.results.map(budgetResponse) });
   });
 }

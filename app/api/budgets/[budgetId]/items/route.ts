@@ -31,7 +31,16 @@ export async function GET(request: Request, route: RouteContext) {
     requireModulePermission(context, "budgets", "view");
     const { budgetId } = await route.params;
     if (!await versaoDaEmpresa(context.db, budgetId, context.organization.id)) throw new ApiError(404, "not_found", "Orçamento não encontrado.");
-    return Response.json({ items: await carregarLinhas(context.db, budgetId) });
+    const items=await carregarLinhas(context.db, budgetId);
+    if(new URL(request.url).searchParams.get("compras")==="1"){
+      requireModulePermission(context,"purchases","view");requireFerramenta(context,"purchases");requireFerramenta(context,"budgets");
+      const used=await context.db.prepare(`SELECT pi.budget_item_id AS id, pr.number FROM purchase_request_items pi
+        JOIN purchase_requests pr ON pr.id=pi.request_id AND pr.organization_id=pi.organization_id
+        JOIN budget_items bi ON bi.id=pi.budget_item_id WHERE pi.organization_id=?1 AND bi.budget_version_id=?2 AND pr.status<>'cancelado'`)
+        .bind(context.organization.id,budgetId).all<{id:string;number:number}>();
+      return Response.json({items,ordered:Object.fromEntries(used.results.map(r=>[r.id,r.number]))});
+    }
+    return Response.json({items});
   });
 }
 

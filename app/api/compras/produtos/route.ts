@@ -11,6 +11,11 @@ export async function GET(request: Request) {
   return apiRoute(async () => {
     const context = await requireOrganizationContext(request);
     requireModulePermission(context, "purchases", "view");
+    if(new URL(request.url).searchParams.get("selecao")==="1"){
+      const result=await context.db.prepare("SELECT id,name,code,unit,reference_cost_cents AS referenceCostCents FROM purchase_products WHERE organization_id=?1 AND active=1 ORDER BY name,code")
+        .bind(context.organization.id).all();
+      return Response.json({products:result.results},{headers:{"Cache-Control":"private, no-store"}});
+    }
     const busca = (new URL(request.url).searchParams.get("q") ?? "").slice(0, 120);
     return Response.json({ products: await listarProdutos(context, busca) }, { headers: { "Cache-Control": "private, no-store" } });
   });

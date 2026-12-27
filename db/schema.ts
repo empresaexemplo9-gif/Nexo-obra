@@ -380,7 +380,11 @@ export const budgetItems = sqliteTable("budget_items", {
   costType: text("cost_type").notNull().default("servico"),
   // Memória de cálculo da quantidade, em texto livre ("2 × (3,50 + 4,20) × 2,80").
   calcMemory: text("calc_memory").notNull().default(""),
-}, (table) => [index("idx_budget_items_version_order").on(table.budgetVersionId, table.sortOrder)]);
+  layoutId: text("layout_id"),
+  roomId: text("room_id"),
+  takeoffJson: text("takeoff_json"),
+  productId: text("product_id"),
+}, (table) => [uniqueIndex("uidx_budget_room").on(table.budgetVersionId, table.layoutId, table.roomId, table.costType), index("idx_budget_items_version_order").on(table.budgetVersionId, table.sortOrder)]);
 
 // Proposta comercial enviada ao cliente. O conteúdo é um documento próprio (cópia editável
 // dos itens do orçamento de origem), porque a proposta é editada em qualquer parte sem
@@ -1160,6 +1164,7 @@ export const purchaseRequestItems = sqliteTable("purchase_request_items", {
   description: text("description").notNull(),
   unit: text("unit").notNull().default("un"),
   quantity: real("quantity").notNull(),
+  budgetItemId: text("budget_item_id"),
   receivedQuantity: real("received_quantity").notNull().default(0),
   // Custo de referência copiado do produto quando o item entrou: base da comparação.
   referenceCostCents: integer("reference_cost_cents"),
@@ -1435,3 +1440,43 @@ export const goinfraBusca = sqliteTable("goinfra_busca", {
   lastResult: text("last_result"),
   lastError: text("last_error"),
 });
+
+// Comprovante interno de conferência. O pagamento continua na Drap.
+export const proposalRevisions = sqliteTable("proposal_revisions", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  proposalId: text("proposal_id").notNull().references(() => proposals.id),
+  snapshotJson: text("snapshot_json").notNull(),
+  authorName: text("author_name").notNull(),
+  savedAt: integer("saved_at").notNull(),
+}, t => [index("idx_proposal_revisions").on(t.organizationId,t.proposalId,t.savedAt)]);
+
+export const supplierInvoices = sqliteTable("supplier_invoices", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  requestId: text("request_id").notNull().references(() => purchaseRequests.id),
+  supplierId: text("supplier_id").notNull().references(() => suppliers.id),
+  number: text("number").notNull(),
+  dataJson: text("data_json").notNull(),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  voidReason: text("void_reason"),
+  voidBy: text("void_by"),
+  voidAt: text("void_at"),
+}, (t) => [
+  uniqueIndex("uidx_invoice_active").on(t.organizationId,t.supplierId,t.number).where(sql`void_at IS NULL`),
+  index("idx_invoice_request").on(t.organizationId,t.requestId),
+]);
+
+export const inspections = sqliteTable("inspections", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id),
+  projectId: text("project_id").notNull().references(() => projects.id),
+  entryId: text("entry_id").notNull().references(() => siteDiaryEntries.id),
+  taskId: text("task_id").references(() => tasks.id, {onDelete:"set null"}),
+  recordJson: text("record_json").notNull(),
+  authorName: text("author_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  resolutionJson: text("resolution_json"),
+  closedAt: text("closed_at"),
+}, (t) => [index("idx_inspections_project").on(t.organizationId,t.projectId,t.entryId)]);

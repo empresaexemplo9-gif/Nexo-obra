@@ -1,5 +1,6 @@
 "use client";
 
+import { conferirProposta, type Origem } from "@/lib/conferencia-proposta";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -36,6 +37,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { lerValorBrasileiro } from "@/lib/drap-envelope";
 import {
+  MAX_PROPOSAL_ITEMS,
   defaultProposalMessage,
   emailUrl,
   formatDateTime,
@@ -178,6 +180,8 @@ function SectionsEditor({ label, sections, onChange, disabled }: { label: string
 }
 
 function ItemsEditor({ items, onChange, disabled }: { items: ProposalItem[]; onChange: (items: ProposalItem[]) => void; disabled: boolean }) {
+  const [page,setPage]=useState(0);
+  const start = Math.min(page, Math.max(0,Math.ceil(items.length/50)-1))*50;
   const update = (index: number, patch: Partial<ProposalItem>) => onChange(items.map((item, position) => position === index ? { ...item, ...patch } : item));
   return (
     <div className="grid gap-2">
@@ -185,7 +189,7 @@ function ItemsEditor({ items, onChange, disabled }: { items: ProposalItem[]; onC
         <Table className="min-w-[52rem]">
           <TableHeader><TableRow><TableHead className="min-w-72">Descrição</TableHead><TableHead className="w-24">Unid.</TableHead><TableHead className="w-28 text-right">Qtd.</TableHead><TableHead className="w-36 text-right">Valor unit. (R$)</TableHead><TableHead className="w-32 text-right">Total</TableHead><TableHead className="w-12"><span className="sr-only">Remover</span></TableHead></TableRow></TableHeader>
           <TableBody>
-            {items.length ? items.map((item, index) => (
+            {items.length ? items.slice(start,start+50).map((item, offset) => { const index=start+offset; return (
               <TableRow key={item.id}>
                 <TableCell><Input aria-label={`Descrição do item ${index + 1}`} value={item.description} disabled={disabled} maxLength={500} onChange={(event) => update(index, { description: event.target.value })} /></TableCell>
                 <TableCell><Input aria-label={`Unidade do item ${index + 1}`} value={item.unit} disabled={disabled} maxLength={20} onChange={(event) => update(index, { unit: event.target.value })} /></TableCell>
@@ -194,11 +198,12 @@ function ItemsEditor({ items, onChange, disabled }: { items: ProposalItem[]; onC
                 <TableCell className="text-right font-medium tabular-nums">{formatMoney(itemTotalCents(item))}</TableCell>
                 <TableCell><Button type="button" variant="ghost" size="icon" disabled={disabled} onClick={() => onChange(items.filter((_, position) => position !== index))} aria-label={`Remover o item ${index + 1}`}><Trash2 /></Button></TableCell>
               </TableRow>
-            )) : <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-drap-500">Nenhum item. Inclua ao menos um para poder enviar.</TableCell></TableRow>}
+            );}) : <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-drap-500">Nenhum item. Inclua ao menos um para poder enviar.</TableCell></TableRow>}
           </TableBody>
         </Table>
       </div>
-      {items.length < 300 ? <Button type="button" variant="outline" size="sm" className="w-fit" disabled={disabled} onClick={() => onChange([...items, { id: newId(), description: "Novo item", unit: "un", quantity: 1, unitPriceCents: 0 }])}><Plus />Adicionar item</Button> : null}
+      {items.length>50 && <div className="flex items-center gap-3 text-sm"><Button type="button" variant="outline" size="sm" disabled={!start} onClick={()=>setPage(start/50-1)}>Anterior</Button>{start+1}–{Math.min(start+50,items.length)} de {items.length}<Button type="button" variant="outline" size="sm" disabled={start+50>=items.length} onClick={()=>setPage(start/50+1)}>Próxima</Button></div>}
+      {items.length < MAX_PROPOSAL_ITEMS ? <Button type="button" variant="outline" size="sm" className="w-fit" disabled={disabled} onClick={() => {setPage(Math.floor(items.length/50)); onChange([...items, { id: newId(), description: "Novo item", unit: "un", quantity: 1, unitPriceCents: 0 }]);}}><Plus />Adicionar item</Button> : null}
     </div>
   );
 }
@@ -440,6 +445,26 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
     return () => { cancelled = true; };
   }, [proposalId, apply]);
 
+  const [source,setSource] = useState<{id:string;items?:Origem[];error?:boolean}>();
+  const [revisions,setRevisions]=useState<{id:string;author_name:string;saved_at:number}[]>([]);
+  const [snapshot,setSnapshot]=useState<Required<Pick<Proposal,"title"|"recipientName"|"content"|"issuedAt"|"validityDays">>>();
+  const budgetId=proposal?.budgetVersionId;
+  const loadSource=(id:string)=>requestJson<{items:Origem[]}>(`/api/budgets/${encodeURIComponent(id)}/items`);
+  useEffect(()=>{
+    if(!budgetId)return;
+    let live=true;
+    loadSource(budgetId).then(({items})=>{if(live)setSource({id:budgetId,items});}).catch(()=>{if(live)setSource({id:budgetId,error:true});});
+    return ()=>{live=false;};
+  },[budgetId]);
+  const comparison = useMemo(()=>budgetId && source?.id===budgetId && source.items && draft ? conferirProposta(source.items,draft.content):null,[budgetId,source,draft]);
+  async function review() {
+    if(!budgetId || !draft)return {reviewed:false};
+    const {items}=await loadSource(budgetId);
+    setSource({id:budgetId,items});
+    const check=conferirProposta(items,draft.content);
+    if(!check.changes.length && !check.discountCents)return {reviewed:false};
+    return window.confirm(`Há ${check.changes.length} linha(s) divergente(s) e ${formatMoney(check.discountCents)} de desconto. Diferença total de ${formatMoney(check.delta)} frente ao orçamento. Conferiu os valores e deseja prosseguir?`)?{reviewed:true}:null;
+  }
   const saved = useMemo(() => proposal ? toEditable(proposal) : null, [proposal]);
   const dirty = Boolean(draft && saved && !sameEditable(draft, saved));
   const locked = !canEdit || proposal?.status === "accepted" || proposal?.status === "cancelled";
@@ -468,6 +493,7 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
         recipientPhone: draft.recipientPhone || null, validityDays: draft.validityDays, content: draft.content,
       }) });
       apply(body.proposal);
+      setRevisions([]);setSnapshot(undefined);
       toast.success("Proposta salva");
     } catch (cause) {
       // Erro de rede não descarta nada: o rascunho continua na tela para tentar de novo.
@@ -482,7 +508,8 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
     const popup = channel === "whatsapp" || via === "gmail" ? window.open("", "_blank") : null;
     setBusy(`send-${channel}`);
     try {
-      const body = await requestJson<{ proposal: Proposal }>(`/api/proposals/${proposalId}/send`, { method: "POST", body: JSON.stringify({ channel }) });
+      const confirmation=await review();if(!confirmation){popup?.close();return;}
+      const body = await requestJson<{ proposal: Proposal }>(`/api/proposals/${proposalId}/send`, { method: "POST", body: JSON.stringify({ channel,...confirmation,updatedAt:proposal.updatedAt }) });
       apply(body.proposal);
       const link = body.proposal.link!;
       const subject = `Proposta ${body.proposal.code} — ${body.proposal.title}`;
@@ -509,9 +536,10 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
     if (dirty) { toast.error("Salve as alterações antes de agendar."); return; }
     setBusy("schedule");
     try {
+      const confirmation=await review();if(!confirmation)return;
       const at = new Date(scheduleAt);
       if (Number.isNaN(at.getTime())) throw new Error("Informe data e hora válidas.");
-      const body = await requestJson<{ proposal: Proposal }>(`/api/proposals/${proposalId}/schedule`, { method: "POST", body: JSON.stringify({ channel: scheduleChannel, at: at.toISOString() }) });
+      const body = await requestJson<{ proposal: Proposal }>(`/api/proposals/${proposalId}/schedule`, { method: "POST", body: JSON.stringify({ channel: scheduleChannel, at: at.toISOString(),...confirmation,updatedAt:proposal?.updatedAt }) });
       apply(body.proposal);
       toast.success(`Envio agendado para ${formatDateTime(at.getTime())}`);
     } catch (cause) {
@@ -549,6 +577,18 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
 
       {proposal.status === "accepted" ? <div role="status" className="flex items-start gap-3 rounded-md border border-drap-success bg-drap-success px-4 py-3 text-sm text-white"><CheckCircle2 className="mt-0.5 size-5 shrink-0" /><p>Aceita por <strong>{proposal.acceptedName}</strong> em {formatDateTime(proposal.acceptedAt!)}. A proposta está travada; o aceite guarda a versão exata que o cliente leu.</p></div> : null}
       {proposal.status === "accepted" && acceptanceNotes(proposal).length ? <ul role="status" aria-label="O que o aceite atualizou" className="grid gap-1 rounded-md border border-drap-200 bg-card px-4 py-3 text-sm text-drap-950">{acceptanceNotes(proposal).map((note) => <li key={note}>{note}</li>)}</ul> : null}
+      {proposal.sentAt && <details className="rounded-md border bg-white p-3 text-sm" onToggle={e=>{
+        if(e.currentTarget.open)void requestJson<{revisions:typeof revisions}>(`/api/proposals/${proposalId}/revisions`)
+          .then(r=>setRevisions(r.revisions)).catch(()=>toast.error("Falha ao buscar o histórico."));
+      }}>
+        <summary className="cursor-pointer">Histórico das versões anteriores à edição do link público</summary>
+        {!revisions.length && <p>Sem revisões arquivadas.</p>}
+        {revisions.map(r=><Button key={r.id} variant="outline" size="sm" onClick={async()=>{
+          try{const v=await requestJson<{snapshot:typeof snapshot}>(`/api/proposals/${proposalId}/revisions?id=${r.id}`); setSnapshot(v.snapshot);}
+          catch{toast.error("Não foi possível abrir a versão.");}
+        }}>Antes de {formatDateTime(r.saved_at)} · {r.author_name}</Button>)}
+        {snapshot && <ProposalDocument data={{...snapshot,code:proposal.code,organizationName,timezone,projectName:proposal.projectName}}/>}
+      </details>}
       {proposal.status === "sent" && canEdit ? <p className="rounded-md border border-drap-warning bg-drap-warning px-4 py-2 text-sm text-drap-950">Já enviada: o que você salvar aparece para o cliente no mesmo link, com o aviso de que a proposta foi atualizada.</p> : null}
       {scheduledDue ? <div role="status" className="flex flex-wrap items-center gap-3 rounded-md border border-drap-accent bg-drap-accent px-4 py-3 text-sm text-white"><CalendarClock className="size-5" /><p className="flex-1">Hora de enviar: agendada para {formatDateTime(proposal.scheduledAt!)} por {proposal.scheduledChannel === "whatsapp" ? "WhatsApp" : "e-mail"}.</p><Button size="sm" variant="secondary" onClick={() => void send(proposal.scheduledChannel ?? "whatsapp")} disabled={Boolean(busy)}>Enviar agora</Button></div> : null}
 
@@ -567,6 +607,14 @@ function Editor({ proposalId, organizationName, timezone, canEdit, onBack, onCha
                   <div className="flex flex-wrap items-end gap-3">
                     <div className="min-w-48 flex-1"><label htmlFor="ed-itens" className="mb-1.5 block text-sm font-semibold">Título dos valores</label><Input id="ed-itens" value={draft.content.itemsTitle} disabled={locked} maxLength={120} onChange={(event) => setContent({ itemsTitle: event.target.value })} /></div>
                   </div>
+                  {budgetId && <div className="grid gap-2 rounded-md border p-3 text-sm">
+                    <strong>Conferência interna · {proposal.budgetCode} v{proposal.budgetVersion}</strong>
+                    {comparison ? <>
+                    <p>Orçamento {formatMoney(comparison.base)} · Proposta {formatMoney(comparison.totalCents)} · Desconto {formatMoney(comparison.discountCents)} · Diferença {formatMoney(comparison.delta)}</p>
+                    {comparison.changes.length ? <details><summary className="cursor-pointer font-medium text-amber-800">{comparison.changes.length} linha(s) para revisar</summary>
+                    <ol className="max-h-60 divide-y overflow-auto">{comparison.changes.map(({before,after,fields},i)=><li key={i} className="py-2"><strong>{fields.join(", ")}</strong>{[before,after].map((row,k)=>row && <p key={k}>{k?"Proposta":"Orçamento"} · {row.description} · {row.quantity} {row.unit} × {formatMoney(row.unitPriceCents)}</p>)}</li>)}</ol>
+                    </details>:<p>Os itens conferem com o orçamento.</p>}</>:<p>{source?.error?"Origem indisponível. Verifique o acesso ao orçamento antes de enviar.":"Conferindo itens…"}</p>}
+                  </div>}
                   <ItemsEditor items={draft.content.items} disabled={locked} onChange={(items) => setContent({ items })} />
                   <div className="ml-auto grid w-full max-w-sm gap-2 text-sm">
                     <div className="flex items-center justify-between gap-3"><span>Subtotal</span><span className="tabular-nums">{formatMoney(totals.subtotalCents)}</span></div>

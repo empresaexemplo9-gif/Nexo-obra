@@ -496,7 +496,9 @@ export function PranchetaEditor({ prancha, canEdit, onVoltar, onSalvo, fullPage 
   const bloqueada = camadaBloqueada(documento, camadaAtiva) || !documento.camadas.find(c => c.id === camadaAtiva)?.visivel;
   const podeDesenhar = canEdit && !bloqueada;
   const selecionado = useMemo(() => documento.elementos.find((elemento) => elemento.id === selecao) ?? null, [documento, selecao]);
-  const resumo = useMemo(() => quantitativo(documento), [documento]);
+  const [incluirOcultas,setIncluirOcultas]=useState(false);
+  const ocultas=documento.camadas.filter(c=>!c.visivel);
+  const resumo = useMemo(() => quantitativo(documento,incluirOcultas), [documento,incluirOcultas]);
   const conferencia = useMemo(() => conferir(documento), [documento]);
   const visiveis = useMemo(() => elementosVisiveis(documento), [documento]);
 
@@ -2162,12 +2164,14 @@ export function PranchetaEditor({ prancha, canEdit, onVoltar, onSalvo, fullPage 
               })}
             </ul>
             <p className="text-xs leading-5 text-drap-500">
-              Esconder é visualização, não exclusão: a camada escondida sai da tela e do arquivo exportado, e continua contando no quantitativo.
+              Camadas ocultas saem do desenho exportado e do quantitativo padrão. Para somá-las, marque a opção em Quantitativo.
               Camadas vindas do DWG trazem cor, tipo de linha e o estado que tinham no arquivo.
             </p>
           </TabsContent>
 
           <TabsContent value="quantitativo" className="space-y-3 pt-3">
+            <p className="break-words text-xs">Incluídas · {documento.camadas.filter(c=>c.visivel||incluirOcultas).map(c=>c.nome).join(", ")||"Nenhuma"}</p>
+            {(ocultas.length>0||incluirOcultas)&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={incluirOcultas} onChange={e=>setIncluirOcultas(e.target.checked)}/>Incluir também as camadas ocultas ({ocultas.length})</label>}
             <div className="rounded-md border border-drap-200 bg-white px-3 py-2">
               <p className="eyebrow text-drap-600">Área construída desenhada</p>
               <p className="metric-number text-2xl text-drap-950">{metrosQuadrados(resumo.areaTotalM2)}</p>

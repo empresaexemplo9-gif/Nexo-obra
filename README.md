@@ -1,5 +1,7 @@
 # DRAP Backoffice
 
+[Guia do fluxo de obra e da migração 0036](docs/FLUXO-OBRA.md) · Layout, orçamentos, compras, conferência de documentos, pauta semanal e vistorias.
+
 > **DRAP · Backoffice para arquitetos.** Um SaaS objetivo para escritórios de arquitetura, engenharia, reformas e construção civil.
 
 A interface usa a marca **DRAP Backoffice para Arquitetos** (DRAP Soluções Tecnológicas). Os vetores em `public/brand/` trazem o símbolo “D” da DRAP e o lettering em contorno, em cinco aplicações (símbolo, lettering, assinatura, versão empilhada e lockup horizontal), positivo e negativo, com PNG e favicon `.ico`. A paleta é de azuis e cinzas: Abismo Nanquim `#0D151F` no menu, Azul Cianótipo `#204362` no banner e em texto pequeno de destaque, Azul Prancheta `#27557B` na ação principal, Pedra Clara `#EEF0F2` no fundo e Papel Claro `#FAFBFC` nos cards, mais quatro cores de status em chips. A tipografia não mudou: **Ador Hairline licenciada** nos títulos, servida de `public/fonts/` nos cinco pesos recebidos (Light, Black e três itálicos), com a Cormorant de reserva; a Barium continua sem licença web e a Jost segue no lugar dela. Consulte [Identidade DRAP Backoffice](docs/DRAP-IDENTITY.md).

@@ -40,6 +40,7 @@ import { PortalManager } from "@/components/portal-manager";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { PautaSemanal } from "@/components/pauta-semanal";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { PermissionModule, PermissionSet } from "@/lib/permissions";
 
@@ -269,6 +270,7 @@ export function ProjectHub({ projectId }: { projectId: string }) {
         <Tabs defaultValue="resumo" className="mt-8">
           <TabsList variant="line" className="scrollbar-none h-auto w-full justify-start gap-5 overflow-x-auto border-b border-drap-200 bg-transparent px-1">
             <TabsTrigger value="resumo" className="px-1 pb-3">Resumo</TabsTrigger>
+            <TabsTrigger value="semana" className="px-1 pb-3">Pauta semanal</TabsTrigger>
             <TabsTrigger value="planejamento" className="px-1 pb-3">Planejamento</TabsTrigger>
             <TabsTrigger value="etapas" className="px-1 pb-3">Etapas e medições</TabsTrigger>
             <TabsTrigger value="custos" className="px-1 pb-3">Custos e financeiro</TabsTrigger>
@@ -281,6 +283,7 @@ export function ProjectHub({ projectId }: { projectId: string }) {
             <Card className="workspace-card border-border"><CardHeader><CardTitle className="text-base">Ficha do trabalho</CardTitle></CardHeader><CardContent className="space-y-4 text-sm"><InfoRow label="Código" value={project.code} /><InfoRow label="Tipo" value={project.kind === "work" ? "Obra" : "Projeto"} /><InfoRow label="Situação" value={statusLabels[project.status] ?? project.status} /><InfoRow label="Fase" value={project.phase} /><InfoRow label="Responsável" value={project.ownerName ?? "Não definido"} /><InfoRow label="Início" value={formatDate(project.startDate)} /><InfoRow label="Prazo" value={formatDate(project.targetDate)} /></CardContent></Card>
           </TabsContent>
 
+          <TabsContent value="semana" className="mt-6"><PautaSemanal key={projectId} projectId={projectId}/></TabsContent>
           <TabsContent value="planejamento" className="mt-6 grid gap-6 lg:grid-cols-[0.75fr_1.25fr]">
             <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2 text-base"><CalendarDays className="size-5 text-drap-600" />Janela planejada</CardTitle></CardHeader><CardContent><div className="relative space-y-7 pl-8 before:absolute before:bottom-3 before:left-[0.7rem] before:top-3 before:w-px before:bg-drap-200"><TimelinePoint title="Início" value={formatDate(project.startDate)} active /><TimelinePoint title="Fase atual" value={project.phase} active /><TimelinePoint title="Entrega prevista" value={formatDate(project.targetDate)} /></div></CardContent></Card>
             <Card className="workspace-card border-border"><CardHeader><CardTitle className="flex items-center gap-2 text-base"><ListChecks className="size-5 text-drap-600" />Tarefas vinculadas</CardTitle><p className="text-sm text-drap-500">Execução real organizada por prioridade, responsável e prazo.</p></CardHeader><CardContent>{tasksAllowed ? state.tasks.length ? <div className="space-y-3">{state.tasks.slice(0, 8).map((task) => <div key={task.id} className="flex flex-col gap-3 rounded-md border border-drap-100 bg-drap-50/70 p-4 sm:flex-row sm:items-center"><span className="grid size-9 place-items-center rounded-md bg-white text-drap-600 shadow-none">{task.status === "done" ? <CheckCircle2 className="size-4 text-drap-600" /> : <Clock3 className="size-4" />}</span><div className="min-w-0 flex-1"><p className="truncate font-medium text-drap-900">{task.title}</p><p className="mt-1 text-xs text-drap-500">{task.assigneeName ?? "Sem responsável"} · {task.dueAt ? formatDate(task.dueAt) : "Sem prazo"}</p></div><StateBadge status={task.status} /></div>)}</div> : <HonestMessage icon={ListChecks} title="Nenhuma tarefa vinculada" description="Cadastre as tarefas na plataforma para acompanhar a execução aqui." /> : <HonestMessage icon={LockKeyhole} title="Tarefas restritas" description="O administrador da empresa não liberou esta área para o seu acesso." />}</CardContent></Card>
