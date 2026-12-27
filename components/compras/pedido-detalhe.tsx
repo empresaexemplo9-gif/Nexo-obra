@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } 
 import { ArrowLeft, Check, CircleAlert, LoaderCircle, PackageCheck, Pencil, Plus, Send, Trash2, Truck, X } from "lucide-react";
 import { toast } from "sonner";
 
+import { ConferirNotas } from "./conferir-notas";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -88,6 +89,7 @@ export function PedidoDetalhe({ id, projetos, fornecedores, produtos, canEdit, o
       <div className="min-w-0 space-y-5 xl:col-span-2">
         <Itens detalhe={detalhe} produtos={produtos} canEdit={canEdit && itensEditaveis(pedido.status)} salvando={salvando}
           onSalvar={(items) => gravar(`/api/compras/${id}`, { method: "PATCH", body: JSON.stringify({ revision: pedido.revision, items }) }, "Itens salvos")} />
+        {["comprado","em_entrega","entregue","cancelado"].includes(pedido.status) && pedido.selectedQuoteId && <ConferirNotas key={`${pedido.id}-${pedido.revision}`} {...detalhe} canEdit={canEdit} reload={carregar} />}
         <Comparativo detalhe={detalhe} canEdit={canEdit} salvando={salvando}
           onNova={() => setCotando("nova")} onEditar={(cotacao) => setCotando(cotacao)}
           onExcluir={(cotacao) => void gravar(`/api/compras/${id}/cotacoes/${cotacao.id}`, { method: "DELETE" }, `Cotação de ${cotacao.supplierName} excluída`)}

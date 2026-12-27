@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { REGIMES_GOINFRA, TABELAS_GOINFRA, rotuloRegimeGoinfra, rotuloTabelaGoinfra } from "@/lib/integrations/goinfra-planilha";
+import { REGIMES_GOINFRA, TABELAS_GOINFRA, rotuloRegimeGoinfra, rotuloTabelaGoinfra } from "@/lib/integrations/goinfra-tabelas";
 
 type Tabela = { id: string; referencia: string; label: string; arquivo: string; sha256: string; bytes: number; aba: string; totalItens: number; ignoradas: number; importadoPor: string; importadoEm: number };
 

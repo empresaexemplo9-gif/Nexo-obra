@@ -1,3 +1,4 @@
+import { camposRevisao,validarRevisao } from "@/lib/server/conferencia-proposta";
 import { z } from "zod";
 
 import { ApiError, apiRoute, auditStatement, ensureFound, jsonBody, requireModulePermission, requireOrganizationContext, validationError, requireFerramenta } from "@/lib/server/backend";
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 type RouteContext = { params: Promise<{ proposalId: string }> };
 
-const sendSchema = z.object({ channel: z.enum(PROPOSAL_CHANNELS) }).strict();
+const sendSchema = z.object({ ...camposRevisao, channel: z.enum(PROPOSAL_CHANNELS) }).strict();
 
 // Envio pelo e-mail ou WhatsApp do próprio usuário: a plataforma não tem provedor de
 // mensagem, então ela não diz "entregue". Ela registra que o usuário abriu o canal com o
@@ -30,6 +31,7 @@ export async function POST(request: Request, route: RouteContext) {
       .bind(proposalId, organization.id).first<ProposalRow>(), "Proposta");
     if (current.status === "cancelled") throw new ApiError(409, "proposal_cancelled", "A proposta foi cancelada.");
     if (current.status === "accepted") throw new ApiError(409, "proposal_accepted", "A proposta já foi aceita.");
+    await validarRevisao(context,current,parsed.data);
     if (parseContent(current.content_json).items.length === 0) {
       throw new ApiError(409, "proposal_empty", "Inclua ao menos um item no investimento antes de enviar.");
     }
@@ -40,9 +42,9 @@ export async function POST(request: Request, route: RouteContext) {
       db.prepare(
         `UPDATE proposals SET status = 'sent', issued_at = COALESCE(issued_at, ?1), sent_at = ?1, sent_channel = ?2,
            scheduled_at = NULL, scheduled_channel = NULL, updated_at = CASE WHEN status = 'sent' THEN updated_at ELSE ?1 END
-         WHERE id = ?3 AND organization_id = ?4 AND status IN ('draft', 'scheduled', 'sent')`,
-      ).bind(now, channel, proposalId, organization.id),
-      auditStatement(context, "proposal.sent", "proposal", proposalId, { channel, resend: current.status === "sent" }),
+         WHERE id = ?3 AND organization_id = ?4 AND updated_at=?5 AND status IN ('draft', 'scheduled', 'sent')`,
+      ).bind(now, channel, proposalId, organization.id,current.updated_at),
+      auditStatement(context, "proposal.sent", "proposal", proposalId, { channel, reviewed:!!parsed.data.reviewed, resend: current.status === "sent" }),
     ]);
     if (!result[0]?.meta?.changes) throw new ApiError(409, "proposal_locked", "A proposta mudou de situação. Recarregue.");
     const row = ensureFound(await db.prepare(`${proposalSelect} WHERE pr.id = ?1 AND pr.organization_id = ?2`)

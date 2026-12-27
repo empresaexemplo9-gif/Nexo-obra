@@ -275,9 +275,10 @@ export type Quantitativo = {
   porDisciplina: { disciplina: Disciplina; simbolos: Record<string, number>; total: number }[];
 };
 
-export function quantitativo(documento: Documento): Quantitativo {
+export function quantitativo(documento: Documento, incluirOcultas = false): Quantitativo {
+  const elementos = incluirOcultas ? documento.elementos : elementosVisiveis(documento);
   const porCamada = new Map(documento.camadas.map((camada) => [camada.id, camada.disciplina]));
-  const comodos = documento.elementos
+  const comodos = elementos
     .filter((elemento): elemento is Extract<Elemento, { tipo: "comodo" }> => elemento.tipo === "comodo")
     .map((elemento) => ({
       nome: elemento.nome || "Sem nome",
@@ -285,12 +286,12 @@ export function quantitativo(documento: Documento): Quantitativo {
       perimetroM: Math.round(perimetroM(elemento.pontos) * 100) / 100,
     }));
 
-  const paredes = documento.elementos
+  const paredes = elementos
     .filter((elemento): elemento is Extract<Elemento, { tipo: "parede" }> => elemento.tipo === "parede")
     .reduce((soma, parede) => soma + comprimentoM(parede.a, parede.b), 0);
 
   const contagem = new Map<Disciplina, Record<string, number>>();
-  for (const elemento of documento.elementos) {
+  for (const elemento of elementos) {
     if (elemento.tipo !== "simbolo") continue;
     const disciplina = porCamada.get(elemento.camada);
     if (!disciplina) continue;

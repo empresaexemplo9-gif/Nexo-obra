@@ -22,7 +22,7 @@ const updateItemSchema = z.object({
 }).strict().refine((value) => Object.keys(value).length > 0, "Informe ao menos um campo.");
 
 type RouteContext = { params: Promise<{ budgetId: string; itemId: string }> };
-type Atual = { id: string; kind: string; unit_cost_cents: number; unit_price_cents: number };
+type Atual = { takeoff_json:string|null;cost_type:string;unit:string;description:string; id: string; kind: string; unit_cost_cents: number; unit_price_cents: number };
 
 async function rascunhoComItem(request: Request, route: RouteContext) {
   const context = await requireOrganizationContext(request);
@@ -31,7 +31,7 @@ async function rascunhoComItem(request: Request, route: RouteContext) {
   const { budgetId, itemId } = await route.params;
   const budget = await versaoDaEmpresa(context.db, budgetId, context.organization.id);
   if (!budget) throw new ApiError(404, "not_found", "Orçamento não encontrado.");
-  const item = await context.db.prepare("SELECT id, kind, unit_cost_cents, unit_price_cents FROM budget_items WHERE id = ?1 AND budget_version_id = ?2").bind(itemId, budgetId).first<Atual>();
+  const item = await context.db.prepare("SELECT id,kind,unit,description,takeoff_json,cost_type,unit_cost_cents,unit_price_cents FROM budget_items WHERE id = ?1 AND budget_version_id = ?2").bind(itemId, budgetId).first<Atual>();
   if (!item) throw new ApiError(404, "not_found", "Item não encontrado.");
   if (budget.status !== "draft") throw new ApiError(409, "budget_locked", MENSAGEM_TRAVADO);
   return { context, budget, item, budgetId, itemId };
@@ -57,6 +57,12 @@ export async function PATCH(request: Request, route: RouteContext) {
     const columns: string[] = [];
     const values: unknown[] = [itemId, budgetId, context.organization.id];
     const add = (column: string, value: unknown) => { values.push(value); columns.push(`${column} = ?${values.length}`); };
+    if(item.takeoff_json && data.costType!==undefined && item.cost_type!==data.costType)
+      throw new ApiError(409,"takeoff_cost_type","O tipo de custo acompanha o levantamento. Crie uma linha avulsa para mudar a categoria.");
+    if(item.takeoff_json && ((data.unit!==undefined && item.unit!==data.unit)||(data.description!==undefined && item.description!==data.description))){
+      add("product_id",null);
+      add("takeoff_json",JSON.stringify({...JSON.parse(item.takeoff_json),productId:null,edited:true}));
+    }
     if (data.code !== undefined) add("code", data.code || null);
     if (data.description !== undefined) add("description", data.description);
     if (data.unit !== undefined) add("unit", data.unit);

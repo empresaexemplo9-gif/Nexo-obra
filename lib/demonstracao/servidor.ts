@@ -12,6 +12,7 @@ import capturado from "@/lib/demonstracao/respostas.json";
 import { comprasDeExemplo, plantaDeExemplo } from "@/lib/demonstracao/dados";
 import { permissionModules, permissionsForRole } from "@/lib/permissions";
 import { buscarMaterialPadrao, MATERIAIS_PADRAO } from "@/lib/catalogo-materiais";
+import {levantarPiso,type EscolhaPiso} from "@/lib/levantamento";
 import { areaM2, layoutDoModelo, layoutVazio, type LayoutConteudo } from "@/lib/layout";
 import { documentoVazio } from "@/lib/prancheta";
 import { montarPainel } from "@/lib/painel";
@@ -261,7 +262,8 @@ export class ServidorDemo {
     if (recurso === "tasks") return this.tarefas(metodo, id, dados);
     if (recurso === "crm") return this.funil(metodo, id, dados);
     if (recurso === "budgets") return this.orcamentos(metodo, id, sub, dados);
-    if (recurso === "layouts") return this.layouts(metodo, id, dados);
+    if(recurso==="layouts" && metodo==="POST" && id && sub==="orcamento") return this.orcarLayout(id,dados);
+    if (recurso === "layouts") return sub ? recusa() : this.layouts(metodo, id, dados);
     if (recurso === "studio" && id !== "assets" && id !== "importar") return this.pranchas(metodo, id, dados);
     if (recurso === "conversas") return this.conversas(metodo, partes, dados);
     return recusa();
@@ -400,7 +402,7 @@ export class ServidorDemo {
         const custo = Number(novo.unitCostCents ?? 0);
         const preco = novo.unitPriceCents == null ? Math.round(custo * fator) : Number(novo.unitPriceCents);
         const quantidade = Number(novo.quantity ?? 1);
-        itens.push({ id: novoId(), code: novo.code ?? null, description: String(novo.description ?? ""), unit: novo.unit ?? "un", quantity: quantidade, unitCostCents: custo, unitPriceCents: preco, source: novo.source ?? "manual", sourceReference: novo.sourceReference ?? null, sortOrder: itens.length, totalCents: Math.round(quantidade * preco) });
+        itens.push({ id: novoId(), kind:novo.kind??"item",costType:novo.costType??"servico",parentItemId:null,code: novo.code ?? null, description: String(novo.description ?? ""), unit: novo.unit ?? "un", quantity: quantidade, unitCostCents: custo, unitPriceCents: preco, source: novo.source ?? "manual", sourceReference: novo.sourceReference ?? null, sortOrder: itens.length, totalCents: Math.round(quantidade * preco) });
       }
       somar();
       return ok({ items: itens }, 201);
@@ -413,6 +415,40 @@ export class ServidorDemo {
       return ok({ budget: copia }, 201);
     }
     return recusa();
+  }
+
+  // Apenas na memória da visita. O pedido real continua bloqueado pela demonstração.
+  private orcarLayout(id:string,dados:Json):RespostaDemo{
+    const layout=this.corpo<{layout?:Linha & {content:LayoutConteudo}}>(`/api/layouts/${id}`).layout;
+    if(!layout?.projectId || dados.revision!==layout.revision || !dados.confirmed || !Array.isArray(dados.rooms))return recusa();
+    const products=this.lista("/api/compras/produtos","products");
+    const lines:Json[]=[];
+    for(const choice of dados.rooms as (EscolhaPiso&{labor?:{costCents:number}})[]){
+      const room=layout.content.comodos.find(r=>r.id===choice.roomId);
+      if(!room)return recusa();
+      const a=levantarPiso(room,choice);
+      if(!a.valid)return recusa();
+      const p=products.find(p=>p.id===choice.productId);
+      const base={layoutId:id,roomId:room.id,revision:layout.revision,room:a.name,area:a.area,floor:a.floor,deduction:choice.deduction,covered:a.covered};
+      lines.push({description:`${p?.name??"Piso "+a.floor} · ${a.name}`,unit:p?.unit??a.unit,quantity:a.quantity,unitCostCents:choice.costCents,costType:"material",
+        calcMemory:a.calc,productId:choice.productId,takeoff:{...base,unit:a.unit,loss:choice.loss,coverage:choice.coverage,productId:choice.productId,costCents:choice.costCents}});
+      if(choice.labor)lines.push({description:"Assentamento de piso · "+a.name,unit:"m²",quantity:a.net,unitCostCents:choice.labor.costCents,costType:"mao_de_obra",calcMemory:"Área útil de instalação",
+        takeoff:{...base,unit:"m²",labor:true,loss:0,covered:a.net,costCents:choice.labor.costCents}});
+    }
+    const budgetId=dados.budgetId??(this.orcamentos("POST",undefined,undefined,{code:dados.code,projectId:layout.projectId}).body as {budget?:Linha}).budget?.id;
+    const b=this.lista("/api/budgets","budgets").find(b=>b.id===budgetId);
+    if(!b || b.projectId!==layout.projectId||b.status!=="draft")return recusa();
+    const items=this.lista(`/api/budgets/${b.id}/items`,"items");
+    const factor=(1+Number(b.bdiPercent)/100)*(1+Number(b.marginPercent)/100);
+    for(const row of lines){
+      const exists=items.find(i=>(i.takeoff as Json)?.layoutId===id && (i.takeoff as Json).roomId===(row.takeoff as Json).roomId && i.costType===row.costType);
+      const unitPriceCents=Math.round(Number(row.unitCostCents)*factor);
+      const line={...row,unitPriceCents,totalCents:Math.round(unitPriceCents*Number(row.quantity)),costTotalCents:Math.round(Number(row.unitCostCents)*Number(row.quantity)),source:"manual",kind:"item",parentItemId:null};
+      if(exists)Object.assign(exists,line);
+      else items.push({id:novoId(),...line,sortOrder:items.length});
+    }
+    this.orcamentos("POST",b.id,"items",{items:[]});
+    return ok({budgetId:b.id,code:b.code,version:b.version,count:dados.rooms.length});
   }
 
   private layouts(metodo: string, id: string | undefined, dados: Json): RespostaDemo {

@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { OrcarPisos } from "@/components/layout/orcar-pisos";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -36,7 +37,7 @@ type Aberto = Resumo & { content: LayoutConteudo };
 const dataHora = (valor: string) => new Date(valor).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const m2 = (valor: number) => `${valor.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} m²`;
 
-export function LayoutWorkspace({ projects, query, canEdit, empresa }: { projects: Project[]; query: string; canEdit: boolean; empresa: string }) {
+export function LayoutWorkspace({ projects, query, canEdit, empresa, orcar, produtos, comprar }: { comprar?:boolean; orcar?:boolean; produtos?:boolean; projects: Project[]; query: string; canEdit: boolean; empresa: string }) {
   const [lista, setLista] = useState<Resumo[] | null>(null);
   const [erro, setErro] = useState("");
   const [aberto, setAberto] = useState<Aberto | null>(null);
@@ -77,7 +78,7 @@ export function LayoutWorkspace({ projects, query, canEdit, empresa }: { project
     catch (causa) { toast.error(causa instanceof Error ? causa.message : "Não foi possível excluir."); }
   }
 
-  if (aberto) return <LayoutEditor key={aberto.id} inicial={aberto} projects={projects} canEdit={canEdit} empresa={empresa} fechar={() => { setAberto(null); void recarregar(); }} />;
+  if (aberto) return <LayoutEditor orcar={orcar} comprar={comprar} produtos={produtos} key={aberto.id} inicial={aberto} projects={projects} canEdit={canEdit} empresa={empresa} fechar={() => { setAberto(null); void recarregar(); }} />;
 
   const termo = query.trim().toLocaleLowerCase("pt-BR");
   const filtrados = (lista ?? []).filter((item) => !termo || `${item.name} ${item.projectCode ?? ""} ${item.projectName ?? ""}`.toLocaleLowerCase("pt-BR").includes(termo));
@@ -137,7 +138,7 @@ const ferramentas: Array<{ id: Ferramenta; rotulo: string; icone: typeof MousePo
   { id: "vao", rotulo: "Vão", icone: Fence, tecla: "" },
 ];
 
-function LayoutEditor({ inicial, projects, canEdit, empresa, fechar }: { inicial: Aberto; projects: Project[]; canEdit: boolean; empresa: string; fechar: () => void }) {
+function LayoutEditor({ inicial, projects, canEdit, empresa, fechar, orcar, produtos, comprar }: { comprar?:boolean; orcar?:boolean; produtos?:boolean; inicial: Aberto; projects: Project[]; canEdit: boolean; empresa: string; fechar: () => void }) {
   const [doc, setDoc] = useState<LayoutConteudo>(inicial.content);
   const [nome, setNome] = useState(inicial.name);
   const [projeto, setProjeto] = useState(inicial.projectId ?? "");
@@ -347,6 +348,7 @@ function LayoutEditor({ inicial, projects, canEdit, empresa, fechar }: { inicial
           <Button size="icon" variant="outline" onClick={refazer} aria-label="Refazer (Ctrl+Shift+Z)"><Redo2 /></Button>
           <Button size="sm" onClick={() => void salvar()} disabled={salvando || !sujo}>{salvando ? <LoaderCircle className="animate-spin" /> : <Save />}Salvar</Button>
         </> : null}
+        {orcar && <OrcarPisos id={inicial.id} projectId={projeto} revision={revisao} rooms={doc.comodos} dirty={sujo||salvando} productsAllowed={!!produtos} canBuy={!!comprar} selectedId={comodoSel?.id} />}
         <Button size="sm" variant="outline" onClick={() => void exportar("3d")} disabled={Boolean(exportando)}>{exportando === "3d" ? <LoaderCircle className="animate-spin" /> : <FileImage />}Imagem 3D</Button>
         <Button size="sm" variant="outline" onClick={() => void exportar("planta")} disabled={Boolean(exportando)}>{exportando === "planta" ? <LoaderCircle className="animate-spin" /> : <Download />}Planta</Button>
         <Button size="sm" variant="outline" onClick={() => void exportar("prancha")} disabled={Boolean(exportando)}>{exportando === "prancha" ? <LoaderCircle className="animate-spin" /> : <FileText />}Prancha PDF</Button>

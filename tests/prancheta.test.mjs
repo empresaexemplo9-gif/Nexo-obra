@@ -178,11 +178,11 @@ test("quantitativo ignora símbolo órfão em vez de somar em disciplina errada"
   assert.deepEqual(resumo.porDisciplina, []);
 });
 
-test("quantitativo conta camada escondida: esconder é visualização, não exclusão", () => {
-  // Apagar a luz da tela para imprimir o layout não pode apagar os pontos do orçamento.
+test("quantitativo inclui camada oculta somente por escolha explícita", () => {
   const documento = doc({ elementos: [simbolo("s1", "spot", "luminotecnico")] });
   documento.camadas = documento.camadas.map((camada) => camada.id === "luminotecnico" ? { ...camada, visivel: false } : camada);
-  assert.equal(quantitativo(documento).porDisciplina.find((linha) => linha.disciplina === "luminotecnico").total, 1);
+  assert.deepEqual(quantitativo(documento).porDisciplina, []);
+  assert.equal(quantitativo(documento,true).porDisciplina.find((linha) => linha.disciplina === "luminotecnico").total, 1);
 });
 
 test("quantitativo de documento vazio não inventa número", () => {

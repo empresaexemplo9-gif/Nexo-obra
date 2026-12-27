@@ -28,6 +28,11 @@ export const pedidoNovo = z.object({
   items: z.array(itemEntrada).max(200).default([]),
   // Itens copiados de um orçamento real da empresa; o servidor lê o orçamento.
   budgetVersionId: z.string().uuid().nullable().default(null),
+  budgetSelection: z.array(z.object({
+    itemId: z.string().min(1).max(80), productId: z.string().uuid().nullable(), createProduct: z.boolean(),
+    quantity: z.number().positive(), unit: z.string().min(1).max(16), costCents: centavos, description: z.string().min(1).max(300),
+    coverage: z.number().positive().max(100000).optional(),
+  }).strict()).min(1).max(2000).optional(),
 }).strict();
 
 export const pedidoAlteracao = z.object({

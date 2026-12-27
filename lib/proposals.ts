@@ -32,6 +32,7 @@ export const proposalSectionSchema = z.object({
   body: text(8000),
 }).strict();
 
+export const MAX_PROPOSAL_ITEMS = 2000;
 export const proposalItemSchema = z.object({
   id: z.string().trim().min(1).max(40),
   description: text(500).min(1, "Descreva o item."),
@@ -63,7 +64,7 @@ const proposalContentShape = z.object({
   heading: text(160),
   sectionsBefore: z.array(proposalSectionSchema).max(20),
   itemsTitle: text(120),
-  items: z.array(proposalItemSchema).max(300),
+  items: z.array(proposalItemSchema).max(MAX_PROPOSAL_ITEMS),
   discountCents: z.number().int().min(0).max(100_000_000_000),
   sectionsAfter: z.array(proposalSectionSchema).max(20),
   closing: text(2000),

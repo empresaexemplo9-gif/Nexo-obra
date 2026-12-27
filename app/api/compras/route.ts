@@ -1,6 +1,7 @@
 import {
-  ApiError, apiRoute, auditStatement, jsonBody, requireModulePermission, requireOrganizationContext, validationError,
+  ApiError, isPlatformSuperAdmin, apiRoute, auditStatement, jsonBody, requireModulePermission, requireOrganizationContext, validationError,
 } from "@/lib/server/backend";
+import { comprarOrcamento } from "@/lib/server/comprar-orcamento";
 import { pedidoNovo } from "@/lib/server/compras-entrada";
 import { eventoStatement, exigirProjetoDaEmpresa, hojeDaEmpresa, listarPedidos } from "@/lib/server/compras";
 import { numeroDoPedido } from "@/lib/compras";
@@ -17,7 +18,7 @@ export async function GET(request: Request) {
       requests,
       today: hojeDaEmpresa(context),
       canEdit: context.member.permissions.purchases.edit,
-      canImportBudget: context.member.permissions.budgets.view,
+      canImportBudget: isPlatformSuperAdmin(context) || (context.member.permissions.budgets.view && context.organization.enabledTools.includes("budgets")),
     }, { headers: { "Cache-Control": "private, no-store" } });
   });
 }
@@ -31,9 +32,11 @@ export async function POST(request: Request) {
     const parsed = pedidoNovo.safeParse(await jsonBody(request));
     if (!parsed.success) throw validationError(parsed.error.flatten().fieldErrors);
     const data = parsed.data;
-    let projectId = data.projectId;
+    const projectId = data.projectId;
     await exigirProjetoDaEmpresa(context, projectId);
 
+    if (data.budgetVersionId) return comprarOrcamento(context,data);
+    if (data.budgetSelection) throw new ApiError(400,"missing_budget","Selecione o orçamento de origem.");
     const itens: ItemNovo[] = [];
     // Produto escolhido do cadastro: descrição, unidade e custo de referência vêm do banco.
     const produtoIds = [...new Set(data.items.map((item) => item.productId).filter((id): id is string => Boolean(id)))];
@@ -49,22 +52,6 @@ export async function POST(request: Request) {
       itens.push({ productId: produto?.id ?? null, description: item.description, unit: produto?.unit ?? item.unit, quantity: item.quantity, referenceCostCents: produto?.reference_cost_cents ?? null });
     }
 
-    let origem = "";
-    if (data.budgetVersionId) {
-      // Copiar itens do orçamento é ler dado de Orçamentos: exige a leitura daquele módulo.
-      requireModulePermission(context, "budgets", "view");
-      const orcamento = await context.db.prepare("SELECT id, code, version, project_id FROM budget_versions WHERE id = ?1 AND organization_id = ?2")
-        .bind(data.budgetVersionId, context.organization.id).first<{ id: string; code: string; version: number; project_id: string | null }>();
-      if (!orcamento) throw new ApiError(404, "budget_not_found", "Orçamento não encontrado nesta empresa.");
-      const { results } = await context.db.prepare("SELECT description, unit, quantity, unit_cost_cents FROM budget_items WHERE budget_version_id = ?1 AND kind = 'item' ORDER BY sort_order LIMIT 200")
-        .bind(orcamento.id).all<{ description: string; unit: string; quantity: number; unit_cost_cents: number }>();
-      for (const item of results) {
-        if (!(Number(item.quantity) > 0)) continue;
-        itens.push({ productId: null, description: item.description.slice(0, 300), unit: item.unit.slice(0, 16), quantity: Math.round(Number(item.quantity) * 1000) / 1000, referenceCostCents: Number(item.unit_cost_cents) || null });
-      }
-      projectId = projectId ?? orcamento.project_id;
-      origem = ` · itens do orçamento ${orcamento.code} v${orcamento.version}`;
-    }
     if (itens.length > 200) throw validationError({ items: ["Um pedido aceita até 200 itens."] });
 
     const id = crypto.randomUUID();
@@ -84,7 +71,7 @@ export async function POST(request: Request) {
             `INSERT INTO purchase_request_items (id, organization_id, request_id, product_id, position, description, unit, quantity, received_quantity, reference_cost_cents)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)`,
           ).bind(crypto.randomUUID(), context.organization.id, id, item.productId, position, item.description, item.unit, item.quantity, item.referenceCostCents)),
-          eventoStatement(context, id, "criado", `${numeroDoPedido(numero)} criado com ${itens.length} ${itens.length === 1 ? "item" : "itens"}${origem}`),
+          eventoStatement(context, id, "criado", `${numeroDoPedido(numero)} criado com ${itens.length} ${itens.length === 1 ? "item" : "itens"}`),
           auditStatement(context, "purchase_request.created", "purchase_request", id, { number: numero, items: itens.length }),
         ]);
         return Response.json({ created: true, id, code: numeroDoPedido(numero) }, { status: 201 });

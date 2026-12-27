@@ -43,6 +43,7 @@ export class ErroDeApi extends Error {
   constructor(message: string, public code?: string, public details?: unknown) { super(message); }
 }
 
+export type ProdutoResumido=Pick<Produto,"id"|"name"|"unit"|"referenceCostCents"|"code">;
 export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, headers: init?.body instanceof FormData ? init.headers : { "Content-Type": "application/json", ...init?.headers }, cache: "no-store" });
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string; details?: unknown };

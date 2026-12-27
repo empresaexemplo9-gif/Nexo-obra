@@ -1,5 +1,6 @@
 "use client";
 
+import { Vistorias } from "@/components/vistorias";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { BookOpenText, Camera, ChevronLeft, ChevronRight, CircleAlert, CloudSun, FileText, History, LoaderCircle, Pencil, Plus, RefreshCw, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -158,7 +159,7 @@ function DiaryEditor({ initial, projects, projectId, timezone, onClose, onSaved 
     </fieldset>{error && <Notice>{error}</Notice>}<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancelar</Button><Button type="submit" disabled={saving || !selectedProject}>{saving ? <LoaderCircle className="size-4 animate-spin" /> : <BookOpenText className="size-4" />}{initial ? "Salvar correção" : "Salvar registro"}</Button></div></form></DialogContent></Dialog>;
 }
 
-function DiaryRecord({ id, canEdit, onClose, onEdit, onChanged }: { id: string; canEdit: boolean; onClose: () => void; onEdit: (entry: DiaryEntry) => void; onChanged: () => void }) {
+export function DiaryRecord({ id, canEdit, onClose, onEdit, onChanged }: { id: string; canEdit: boolean; onClose: () => void; onEdit: (entry: DiaryEntry) => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<DiaryDetail | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -216,6 +217,7 @@ function DiaryRecord({ id, canEdit, onClose, onEdit, onChanged }: { id: string; 
     {detail && <div className="space-y-6"><div className="flex flex-wrap items-center gap-3"><Badge variant="outline"><CloudSun className="size-4" />{weatherLabels[detail.entry.weather] ?? detail.entry.weather}</Badge><Badge variant="outline"><Users className="size-4" />{detail.entry.workforceCount} pessoas no local</Badge>{canEdit && <Button variant="outline" size="sm" disabled={busy || Boolean(error)} onClick={() => onEdit(detail.entry)}><Pencil className="size-4" />Corrigir registro</Button>}</div>
       <section><h3 className="text-sm font-semibold text-drap-500">Atividades executadas</h3><p className="mt-2 whitespace-pre-wrap break-words text-base leading-7">{detail.entry.summary}</p></section>
       <section className={`rounded-md border p-4 ${detail.entry.blockers ? "border-drap-200 bg-drap-50" : "border-drap-200 bg-drap-50"}`}><h3 className="font-semibold">{occurrenceLabels[detail.entry.occurrenceType]}</h3><p className="mt-2 whitespace-pre-wrap break-words text-base leading-7">{detail.entry.blockers || "Nenhuma ocorrência informada neste registro."}</p></section>
+      <Vistorias key={detail.entry.id} detail={detail} canEdit={canEdit}/>
       <section><h3 className="flex items-center gap-2 font-semibold"><Camera className="size-5 text-drap-600" />Fotos · {detail.photos.length}/{MAX_DIARY_PHOTOS}</h3><div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">{detail.photos.map((photo) => <figure key={photo.id} className="overflow-hidden rounded-md border border-drap-200"><a href={photo.url} target="_blank" rel="noopener noreferrer" aria-label={`Abrir foto: ${photo.caption || photo.name}`}>
         {/* Protected images must bypass public image-optimization caches. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}

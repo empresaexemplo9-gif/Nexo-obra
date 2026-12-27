@@ -199,6 +199,18 @@ test("o que não é emulado é recusado, nunca dado como feito", () => {
   assert.equal(servidor.responder("GET", "/api/integrations/drap/summary", null).body.source, "drap");
 });
 
+test("o layout de demonstração calcula o piso sem gravar um pedido real",()=>{
+  navegadorDeTeste();
+  const s=new demo.ServidorDemo();
+  const projectId=s.responder("GET","/api/projects",null).body.projects[0].id;
+  const layout=s.responder("POST","/api/layouts",{name:"Teste de piso",modelo:"apartamento",projectId}).body.layout;
+  const r=s.responder("POST",`/api/layouts/${layout.id}/orcamento`,{code:"PISO",revision:1,confirmed:true,rooms:[{roomId:layout.content.comodos[0].id,deduction:0,loss:10,coverage:2,costCents:10000,productId:null}]});
+  assert.equal(r.status,200);
+  const {items}=s.responder("GET",`/api/budgets/${r.body.budgetId}/items`,null).body;
+  assert.equal(items[0].quantity,14);assert.equal(items[0].totalCents,140000);
+  assert.equal(s.responder("POST","/api/compras",{budgetVersionId:r.body.budgetId}).status,403);
+});
+
 test("Compras abre na demonstração com o comparativo real e recusa compra, cotação e cadastro", () => {
   navegadorDeTeste();
   const servidor = new demo.ServidorDemo();
@@ -231,7 +243,7 @@ async function fontes(dir) {
   for (const entrada of await readdir(join(root, dir), { withFileTypes: true })) {
     const caminho = join(dir, entrada.name);
     if (entrada.isDirectory()) saida.push(...await fontes(caminho));
-    else if (/\.(ts|tsx)$/.test(entrada.name)) saida.push(caminho);
+    else if (/\.(ts|tsx)$/.test(entrada.name)) saida.push(caminho.replaceAll("\\", "/"));
   }
   return saida;
 }

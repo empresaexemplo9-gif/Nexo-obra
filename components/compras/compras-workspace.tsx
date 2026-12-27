@@ -17,6 +17,8 @@ import {
   api, CampoArea, CampoTexto, classeCabecalhoFixo, Coluna, dataCurta, dinheiro, Escolha, Filtros, lerQuantidade, mensagem, SeloEntrega, SeloStatus, SeloVariacao, useOrdenacao, variacao,
   type Fornecedor, type PedidoResumo, type Produto, type Projeto,
 } from "@/components/compras/comum";
+import type { ProdutoResumido } from "./comum";
+import { SelecaoOrcamento, dadosSelecao, prepararLinhas, type EscolhaLinha, type ItemBase } from "./selecao-orcamento";
 import { PedidoDetalhe } from "@/components/compras/pedido-detalhe";
 import { Fornecedores } from "@/components/compras/fornecedores";
 import { Produtos } from "@/components/compras/produtos";
@@ -36,6 +38,19 @@ export function ComprasWorkspace({ projects, query, canEdit }: { projects: Proje
   const [erro, setErro] = useState("");
   const [aberto, setAberto] = useState<string | null>(null);
   const [novo, setNovo] = useState(false);
+  const [destino,setDestino]=useState("");
+  useEffect(()=>{
+    const query=new URLSearchParams(window.location.search);
+    const pedido=query.get("pedido");
+    if(pedido && query.get("module")==="purchases"){
+      const t=window.setTimeout(()=>{setAberto(pedido);query.delete("pedido");window.history.replaceState(null,"","?"+query);},0);
+      return ()=>window.clearTimeout(t);
+    }
+    const budget=query.get("budget");
+    if(!canEdit||!podeOrcamento||!budget||query.get("module")!=="purchases")return;
+    const t=window.setTimeout(()=>{setDestino(budget);setNovo(true);query.delete("budget");window.history.replaceState(null,"","?"+query);},0);
+    return ()=>window.clearTimeout(t);
+  },[canEdit,podeOrcamento]);
   const [obra, setObra] = useState("");
   const [mostrarCancelados, setMostrarCancelados] = useState(false);
   const [visao, setVisao] = useState<"quadro" | "lista">("quadro");
@@ -128,9 +143,9 @@ export function ComprasWorkspace({ projects, query, canEdit }: { projects: Proje
         <TabsContent value="produtos"><Produtos produtos={produtos} canEdit={canEdit} canBiblioteca={podeOrcamento} busca={query} onAlterado={async () => { await carregarCadastros().catch((c) => toast.error(mensagem(c, "Não foi possível atualizar a lista."))); }} /></TabsContent>
       </Tabs>}
 
-    <NovoPedido key={inicial ? `${inicial.productId}-${inicial.location}` : "novo"} aberto={novo} onFechar={() => { setNovo(false); setInicial(null); }} projetos={projects} produtos={produtos} podeOrcamento={podeOrcamento}
+    {novo && <NovoPedido destino={destino} key={inicial ? `${inicial.productId}-${inicial.location}` : "novo"} aberto={novo} onFechar={() => { setDestino(""); setNovo(false); setInicial(null); }} projetos={projects} produtos={produtos} podeOrcamento={podeOrcamento}
       obraInicial={inicial ? (inicial.location === "central" ? "" : inicial.location) : obra} inicial={inicial}
-      onCriado={async (id) => { setNovo(false); setInicial(null); await carregarPedidos().catch(() => undefined); void carregarEstoque().catch(() => undefined); setAberto(id); }} />
+      onCriado={async (id) => { setDestino("");setNovo(false);await carregarCadastros().catch(()=>undefined); setInicial(null); await carregarPedidos().catch(() => undefined); void carregarEstoque().catch(() => undefined); setAberto(id); }} />}
   </div>;
 }
 
@@ -230,12 +245,24 @@ function Entregas({ pedidos, hoje, onAbrir }: { pedidos: PedidoResumo[]; hoje: s
 
 type LinhaNova = { key: string; productId: string | null; description: string; unit: string; quantidade: string };
 
-function NovoPedido({ aberto, onFechar, projetos, produtos, podeOrcamento, obraInicial, inicial, onCriado }: {
-  aberto: boolean; onFechar: () => void; projetos: Projeto[]; produtos: Produto[]; podeOrcamento: boolean; obraInicial: string;
+function NovoPedido({ destino, aberto, onFechar, projetos, produtos, podeOrcamento, obraInicial, inicial, onCriado }: {
+  destino:string; aberto: boolean; onFechar: () => void; projetos: Projeto[]; produtos: Produto[]; podeOrcamento: boolean; obraInicial: string;
   inicial: { productId: string; quantity: number } | null;
   onCriado: (id: string) => Promise<void>;
 }) {
-  const [origem, setOrigem] = useState<"itens" | "orcamento">("itens");
+  const [origem, setOrigem] = useState<"itens" | "orcamento">(destino?"orcamento":"itens");
+  const [budget,setBudget]=useState(destino);
+  const [catalogo,setCatalogo]=useState<ProdutoResumido[]>([]);
+  const [selecionar,setSelecionar]=useState<EscolhaLinha[]|null>(null);
+  const [falha,setFalha]=useState("");
+  useEffect(()=>{
+    if(!budget||!podeOrcamento||origem!=="orcamento")return;
+    let ativo=true;
+    Promise.all([api<{items:ItemBase[];ordered?:Record<string,number>}>(`/api/budgets/${budget}/items?compras=1`),api<{products:ProdutoResumido[]}>("/api/compras/produtos?selecao=1")])
+      .then(([res,p])=>{if(ativo){setCatalogo(p.products);setSelecionar(prepararLinhas(res.items,res.ordered??{},p.products));}})
+      .catch(e=>{if(ativo)setFalha(mensagem(e,"Não foi possível consultar a versão."));});
+    return ()=>{ativo=false;};
+  },[budget,origem,podeOrcamento]);
   const [linhas, setLinhas] = useState<LinhaNova[]>(() => {
     const p = inicial ? produtos.find((x) => x.id === inicial.productId) : null;
     return p && inicial ? [{ key: "inicial", productId: p.id, description: p.name, unit: p.unit, quantidade: inicial.quantity.toLocaleString("pt-BR", { maximumFractionDigits: 3 }) }] : [];
@@ -247,9 +274,9 @@ function NovoPedido({ aberto, onFechar, projetos, produtos, podeOrcamento, obraI
   useEffect(() => {
     if (!aberto || !podeOrcamento || orcamentos) return;
     let vivo = true;
-    api<{ budgets: Orcamento[] }>("/api/budgets").then((r) => { if (vivo) setOrcamentos(r.budgets.filter((b) => b.itemCount > 0)); }).catch(() => { if (vivo) setOrcamentos([]); });
+    api<{ budgets: Orcamento[] }>(`/api/budgets?selectedId=${encodeURIComponent(destino)}`).then((r) => { if (vivo) setOrcamentos(r.budgets.filter((b) => b.itemCount > 0)); }).catch(() => { if (vivo) setOrcamentos([]); });
     return () => { vivo = false; };
-  }, [aberto, podeOrcamento, orcamentos]);
+  }, [aberto, podeOrcamento, orcamentos,destino]);
 
   function incluirProduto() {
     const p = produtos.find((x) => x.id === produto); if (!p) return;
@@ -266,16 +293,18 @@ function NovoPedido({ aberto, onFechar, projetos, produtos, podeOrcamento, obraI
       if (!linha.description.trim() || quantity === null) { toast.error(`Revise “${linha.description || "item sem descrição"}”: descrição e quantidade maior que zero.`); return; }
       items.push({ productId: linha.productId, description: linha.description.trim(), unit: linha.unit.trim() || "un", quantity });
     }
-    const budgetVersionId = origem === "orcamento" ? String(d.get("orcamento") || "") || null : null;
+    const budgetVersionId = origem==="orcamento"?budget:null;
+    const budgetSelection=budgetVersionId?dadosSelecao(selecionar??[]):undefined;
+    if(budgetVersionId&&!budgetSelection?.length){toast.error("Marque ao menos um item disponível.");return;}
     if (origem === "orcamento" && !budgetVersionId) { toast.error("Escolha o orçamento."); return; }
     setSalvando(true);
     try {
-      const r = await api<{ id: string; code: string }>("/api/compras", { method: "POST", body: JSON.stringify({
-        title: String(d.get("titulo") ?? ""), projectId: String(d.get("obra") || "") || null, neededBy: String(d.get("necessidade") || "") || null,
+      const r = await api<{ id: string; code: string;orders?:{code:string}[] }>("/api/compras", { method: "POST", body: JSON.stringify({
+        title: String(d.get("titulo") ?? ""), projectId: (budgetVersionId?orcamentos?.find(o=>o.id===budgetVersionId)?.projectId:null)||String(d.get("obra") || "") || null, neededBy: String(d.get("necessidade") || "") || null,
         priority: String(d.get("prioridade") || "normal"), deliveryAddress: String(d.get("endereco") ?? ""), notes: String(d.get("observacoes") ?? ""),
-        items, budgetVersionId,
+        items, budgetVersionId, budgetSelection,
       }) });
-      toast.success(`${r.code} criado`); setLinhas([]); setOrigem("itens");
+      toast.success(r.orders&&r.orders.length>1?`Pedidos criados · ${r.orders.map(o=>o.code).join(", ")}`:`${r.code} criado`); setLinhas([]); setOrigem("itens");
       await onCriado(r.id);
     } catch (causa) { toast.error(mensagem(causa, "Não foi possível criar o pedido.")); }
     finally { setSalvando(false); }
@@ -287,14 +316,15 @@ function NovoPedido({ aberto, onFechar, projetos, produtos, podeOrcamento, obraI
       <form onSubmit={(e) => void enviar(e)} className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <CampoTexto id="novo-titulo" name="titulo" label="Nome do pedido" required minLength={3} maxLength={140} placeholder="Concreto e aço — laje do 1º pavimento" />
-          <Escolha id="novo-obra" name="obra" label="Obra ou projeto" defaultValue={obraInicial} options={[{ value: "", label: "Sem obra (estoque ou escritório)" }, ...projetos.map((p) => ({ value: p.id, label: `${p.code} · ${p.name}` }))]} />
+          {origem==="orcamento"&&orcamentos?.find(o=>o.id===budget)?.projectId?<p className="text-sm font-medium">Obra do orçamento · {orcamentos.find(o=>o.id===budget)?.projectName}</p>:<Escolha id="novo-obra" name="obra" label="Obra ou projeto" defaultValue={obraInicial} options={[{ value: "", label: "Sem obra (estoque ou escritório)" }, ...projetos.map((p) => ({ value: p.id, label: `${p.code} · ${p.name}` }))]} />}
           <CampoTexto id="novo-necessidade" name="necessidade" label="Obra precisa em" type="date" />
           <Escolha id="novo-prioridade" name="prioridade" label="Prioridade" defaultValue="normal" options={PRIORIDADES.map((p) => ({ value: p, label: rotuloPrioridade[p] }))} />
         </div>
         <CampoTexto id="novo-endereco" name="endereco" label="Endereço de entrega" maxLength={300} />
         {podeOrcamento ? <Tabs value={origem} onValueChange={(v) => setOrigem(v as "itens" | "orcamento")}><TabsList><TabsTrigger value="itens">Informar itens</TabsTrigger><TabsTrigger value="orcamento">Copiar de um orçamento</TabsTrigger></TabsList></Tabs> : null}
         {origem === "orcamento" ? (orcamentos === null ? <p className="text-sm text-drap-500"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Carregando orçamentos…</p> : !orcamentos.length ? <p className="text-sm text-drap-600">Nenhum orçamento com itens nesta empresa.</p>
-          : <Escolha id="novo-orcamento" name="orcamento" label="Orçamento" ajuda="Os itens de primeiro nível entram com quantidade e custo do orçamento como referência; a obra vem junto." options={[{ value: "", label: "Escolha o orçamento…" }, ...orcamentos.map((b) => ({ value: b.id, label: `${b.code} v${b.version} · ${b.projectName ?? "sem obra"} · ${b.itemCount} itens` }))]} />)
+          : <><Escolha id="novo-orcamento" name="orcamento" label="Orçamento" value={budget} onChange={value=>{setSelecionar(null);setFalha("");setBudget(value);}} options={[{value:"",label:"Escolha a versão…"},...orcamentos.map(b=>({value:b.id,label:`${b.code} v${b.version} · ${b.projectName??"sem obra"} · ${b.itemCount} itens`}))]}/>
+            {budget&&(falha?<p role="alert">{falha}</p>:selecionar?<SelecaoOrcamento key={budget} rows={selecionar} setRows={setSelecionar} products={catalogo}/>:<p>Carregando itens…</p>)}</> )
           : <div className="space-y-2 rounded-md border border-drap-200 p-3">
             {linhas.map((linha, i) => <div key={linha.key} className="grid grid-cols-[1fr_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_5rem_auto]">
               <Input aria-label={`Descrição do item ${i + 1}`} value={linha.description} readOnly={Boolean(linha.productId)} onChange={(e) => setLinhas((a) => a.map((l) => l.key === linha.key ? { ...l, description: e.target.value } : l))} className="col-span-2 sm:col-span-1" placeholder="Descrição" />
