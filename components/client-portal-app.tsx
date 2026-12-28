@@ -1,6 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";import { BrandLogo } from "@/components/brand-logo";
+import { useRouter } from "next/navigation";
+import { BrandLogo } from "@/components/brand-logo";
 import Link from "next/link";
 import { type FormEvent, useRef, useState } from "react";
 import { CheckCircle2, ClipboardCheck, LoaderCircle, LogOut, RefreshCw } from "lucide-react";

@@ -8,10 +8,12 @@ const dom = installDom();
 const React = (await import("react")).default;
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime.js");
 const root = fileURLToPath(new URL("..", import.meta.url));
 const vite = await createServer({ appType: "custom", configFile: false, root,
-  resolve: { alias: { "@": root } }, server: { middlewareMode: true, hmr: false } });
+  resolve: { alias: {
+    "@": root,
+    "next/navigation": fileURLToPath(new URL("./stubs/next-navigation.mjs", import.meta.url)),
+  } }, server: { middlewareMode: true, hmr: false } });
 const { PranchetaStandalone } = await vite.ssrLoadModule("/components/prancheta-standalone.tsx");
 const { PranchetaWorkspace } = await vite.ssrLoadModule("/components/prancheta-workspace.tsx");
 const { documentoVazio } = await vite.ssrLoadModule("/lib/prancheta.ts");
@@ -22,29 +24,24 @@ const prancha = { id: "prancha-1", nome: "Planta", especie: "planta", revisao: 1
 const session = { authenticated: true, member: { permissions: { studio: { view: true, edit: true } } },
   terms: { accepted: true } };
 
-function editorComRotas(replace = () => {}) {
-  return React.createElement(AppRouterContext.Provider, { value: { replace } },
-    React.createElement(PranchetaStandalone, { drawingId: prancha.id }));
-}
-
 test("Pranchas volta ao início se o navegador impedir fechar a aba", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const reactRoot = createRoot(container);
   const fechar = window.close;
   let tentouFechar = false;
-  const destinos = [];
+  window.history.replaceState(null, "", "/prancheta/prancha-1");
   window.close = () => { tentouFechar = true; };
   stubFetch({ "/api/session": session, "/api/studio/prancha-1": { prancha },
     "/api/studio/assets": { itens: [] }, "/api/usage": { beatMs: 30000 } });
   try {
-    await act(async () => reactRoot.render(editorComRotas((href) => destinos.push(href))));
+    await act(async () => reactRoot.render(React.createElement(PranchetaStandalone, { drawingId: prancha.id })));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
     const botao = [...container.querySelectorAll("button")].find(b => b.textContent.trim() === "Pranchas");
     assert.ok(botao);
     await act(async () => { botao.click(); await new Promise(resolve => setTimeout(resolve, 140)); });
     assert.ok(tentouFechar);
-    assert.deepEqual(destinos, ["/"]);
+    assert.equal(window.location.pathname, "/");
   } finally {
     window.close = fechar;
     await act(async () => reactRoot.unmount());
@@ -84,7 +81,7 @@ test("editor amplo mostra ajuda após 700 ms parados e esconde ao mover", async 
   const reactRoot = createRoot(container);
   stubFetch({ "/api/session": session, "/api/studio/prancha-1": { prancha },
     "/api/studio/assets": { itens: [] }, "/api/usage": { beatMs: 30000 } });
-  await act(async () => { reactRoot.render(editorComRotas()); });
+  await act(async () => { reactRoot.render(React.createElement(PranchetaStandalone, { drawingId: prancha.id })); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
   assert.ok(container.querySelector(".prancheta-autonoma .prancheta-ampla"));
   const selecionar = container.querySelector('button[aria-label="Selecionar (Esc)"]');
@@ -112,7 +109,7 @@ test("o botão do meio arrasta a vista até ser solto, como no AutoCAD", async (
   stubFetch({ "/api/session": session, "/api/studio/prancha-1": { prancha },
     "/api/studio/assets": { itens: [] }, "/api/usage": { beatMs: 30000 } });
   globalThis.DOMPoint = class { constructor(x, y) { this.x = x; this.y = y; } matrixTransform() { return this; } };
-  await act(async () => { reactRoot.render(editorComRotas()); });
+  await act(async () => { reactRoot.render(React.createElement(PranchetaStandalone, { drawingId: prancha.id })); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
   const svg = container.querySelector('svg[role="application"]');
   assert.ok(svg);
@@ -137,7 +134,7 @@ test("seleção move um elemento enquanto o botão esquerdo está pressionado", 
   stubFetch({ "/api/session": session, "/api/studio/prancha-1": { prancha: desenho },
     "/api/studio/assets": { itens: [] }, "/api/usage": { beatMs: 30000 } });
   globalThis.DOMPoint = class { constructor(x, y) { this.x = x; this.y = y; } matrixTransform() { return this; } };
-  await act(async () => { reactRoot.render(editorComRotas()); });
+  await act(async () => { reactRoot.render(React.createElement(PranchetaStandalone, { drawingId: prancha.id })); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
   const svg = container.querySelector('svg[role="application"]');
   svg.getScreenCTM = () => ({ inverse: () => ({}) });
