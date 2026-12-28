@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { ReunioesPanel } from "@/components/superadmin-reunioes";
 import { BrandLogo } from "@/components/brand-logo";
 import { PlatformControl } from "@/components/platform-control";
@@ -298,6 +299,7 @@ function DatabasePanel({ status, onApplied }: { status: MigrationStatus; onAppli
 }
 
 function MaintenancePanel({ maintenance }: { maintenance: Overview["maintenance"] }) {
+  const router = useRouter();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
 
@@ -305,7 +307,7 @@ function MaintenancePanel({ maintenance }: { maintenance: Overview["maintenance"
     setOpening(true); setError("");
     try {
       await api("/api/superadmin/maintenance", { method: "POST" });
-      window.location.assign("/");
+      router.replace("/");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Não foi possível abrir o ambiente de manutenção.");
       setOpening(false);
@@ -373,6 +375,7 @@ function ContasPanel({ session }: { session: Session }) {
 }
 
 function Dashboard({ session, onLogout }: { session: Session; onLogout: () => void }) {
+  const router = useRouter();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [database, setDatabase] = useState<MigrationStatus | null>(null);
   const [error, setError] = useState("");
@@ -425,7 +428,7 @@ function Dashboard({ session, onLogout }: { session: Session; onLogout: () => vo
     setEntering(organizationId); setError("");
     try {
       await api("/api/session", { method: "POST", body: JSON.stringify({ organizationId }) });
-      window.location.assign("/");
+      router.replace("/");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Não foi possível abrir a empresa.");
       setEntering("");

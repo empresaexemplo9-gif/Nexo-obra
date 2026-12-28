@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 
 import { useEffect, useState } from "react";
@@ -17,6 +18,7 @@ type Session = {
 };
 
 export function PranchetaStandalone({ drawingId, importar = null }: { drawingId: string; importar?: { id: string; nome: string } | null }) {
+  const router = useRouter();
   const [prancha, definirPrancha] = useState<Prancha | null>(null);
   const [canEdit, definirCanEdit] = useState(false);
   const [carregando, definirCarregando] = useState(true);
@@ -53,7 +55,7 @@ export function PranchetaStandalone({ drawingId, importar = null }: { drawingId:
 
   function voltar() {
     window.close();
-    window.setTimeout(() => { if (!window.closed) window.location.assign("/"); }, 100);
+    window.setTimeout(() => { if (!window.closed) router.replace("/"); }, 100);
   }
 
   if (carregando) return <main className="grid min-h-svh place-items-center" aria-label="Carregando prancha"><LoaderCircle className="size-7 animate-spin" /></main>;

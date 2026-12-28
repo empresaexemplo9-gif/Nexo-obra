@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { AcessoLayout } from "@/components/acesso-layout";
 import { BrandLogo } from "@/components/brand-logo";
 import Link from "next/link";
@@ -11,6 +12,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 
 export function MaintenanceLogin() {
+  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -27,7 +29,7 @@ export function MaintenanceLogin() {
       });
       const body = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(body.error ?? "Não foi possível entrar.");
-      window.location.assign("/");
+      router.replace("/");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível entrar."); }
     finally { setLoading(false); }
   }

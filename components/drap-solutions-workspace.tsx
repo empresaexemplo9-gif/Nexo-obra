@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, ExternalLink, LoaderCircle, ShieldCheck, UserPlus } from "lucide-react";
 
@@ -134,7 +135,7 @@ export function DrapSolutionsWorkspace() {
           <h1 className="display-heading mt-2 text-4xl text-drap-950">Soluções DRAP</h1>
           <p className="mt-2 max-w-3xl text-sm text-drap-500">Conecte a conta da sua empresa, escolha os módulos e acompanhe a assinatura dentro do DRAP Backoffice. Os pagamentos são feitos diretamente à Drap. A ativação depende da confirmação da contratação pela Drap.</p>
         </div>
-        <Button variant="outline" onClick={() => { window.location.href = "/"; }}><ArrowLeft />Voltar ao DRAP Backoffice</Button>
+        <Button variant="outline" asChild><Link href="/"><ArrowLeft />Voltar ao DRAP Backoffice</Link></Button>
       </div>
 
       <Card>
