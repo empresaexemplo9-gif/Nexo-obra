@@ -16,6 +16,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const vite = await createServer({ appType: "custom", configFile: false, root, resolve: { alias: {
   "@": root,
   "next/image": fileURLToPath(new URL("./stubs/next-image.mjs", import.meta.url)),
+  "next/navigation": fileURLToPath(new URL("./stubs/next-navigation.mjs", import.meta.url)),
   "next/link": fileURLToPath(new URL("./stubs/next-link.mjs", import.meta.url)),
 } }, server: { middlewareMode: true } });
 const { NexoApp } = await vite.ssrLoadModule("/components/nexo-app.tsx");

@@ -1,4 +1,6 @@
 "use client";
+
+import { useRouter } from "next/navigation";
 import { BrandLogo } from "@/components/brand-logo";
 import Link from "next/link";
 import { type FormEvent, useRef, useState } from "react";
@@ -20,12 +22,14 @@ import type { PortalAccess, PortalItem, PortalPage, PortalProgress } from "@/lib
 import { diaryDate } from "@/lib/diary";
 
 type PortalSession = { authenticated: boolean; accesses: PortalAccess[]; userName?: string; termsVersion: string };
-// Sair do portal encerra a sessão da própria plataforma; não há mais borda externa.
-async function leavePortal() {
-  await fetch("/api/auth/session", { method: "DELETE" }).catch(() => undefined);
-  window.location.assign("/portal");
-}
 function PortalFrame({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  async function leavePortal() {
+    await fetch("/api/auth/session", { method: "DELETE" }).catch(() => undefined);
+    // Na própria página, descarte também os dados privados que ficaram na memória.
+    if (window.location.pathname === "/portal") window.location.reload();
+    else router.replace("/portal");
+  }
   return <main className="min-h-svh bg-background"><header className="border-b border-white/10 bg-drap-deep text-white"><div className="flex flex-wrap items-center gap-4 px-4 py-5 sm:px-6"><BrandLogo variant="lockup" dark className="w-[190px]" /><span className="ml-auto text-sm text-drap-200">Portal do cliente</span><Button variant="ghost" size="icon" aria-label="Sair do portal" onClick={() => void leavePortal()}><LogOut className="size-4" /></Button></div></header><div className="space-y-6 px-4 py-7 sm:px-6">{children}</div></main>;
 }
 function SignInCard({ returnTo }: { returnTo: string }) {

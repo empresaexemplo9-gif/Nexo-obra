@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { CalendarClock, FileText, FlaskConical, LoaderCircle, RotateCcw } from "lucide-react";
@@ -71,6 +72,7 @@ function instalar() {
 const assinarNada = () => () => undefined;
 
 function Moldura({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   // No servidor não há o que interceptar: as telas só entram no navegador.
   const pronto = useSyncExternalStore(assinarNada, () => true, () => false);
   // Antes de qualquer tela pedir dados: os efeitos de layout rodam antes dos demais.
@@ -78,7 +80,13 @@ function Moldura({ children }: { children: React.ReactNode }) {
 
   function recomecar() {
     ServidorDemo.recomecar();
-    window.location.assign("/demonstracao");
+    if (window.location.pathname === "/demonstracao") {
+      // Reiniciar também substitui o servidor simulado que vive na aba e limpa o filtro inicial.
+      window.history.replaceState(null, "", "/demonstracao");
+      window.location.reload();
+    } else {
+      router.replace("/demonstracao");
+    }
   }
 
   return <>
@@ -111,9 +119,10 @@ export function DemonstracaoPrancha({ drawingId }: { drawingId: string }) {
 }
 
 function PranchaAberta({ drawingId }: { drawingId: string }) {
+  const router = useRouter();
   const [prancha, setPrancha] = useState<Prancha | null>(null);
   const [erro, setErro] = useState("");
-  const voltar = () => window.location.assign("/demonstracao?module=studio");
+  const voltar = () => router.push("/demonstracao?module=studio");
   useEffect(() => {
     let ativa = true;
     void (async () => {

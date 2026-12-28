@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { BrandLogo, type BrandVariant } from "@/components/brand-logo";
 import { aplicarMarca, MARCAS, type Marca } from "@/lib/marca";
 import { TeamWorkload } from "@/components/team-workload";
@@ -375,6 +376,7 @@ function TermsGate({ version, onAccepted }: { version: string; onAccepted: () =>
 }
 
 function Workspace({ session, reloadSession, refreshSession }: { session: SessionData; reloadSession: () => Promise<void>; refreshSession: () => Promise<void> }) {
+  const router = useRouter();
   const [activeModule, setActiveModule] = useState<ModuleId>("overview");
   useCoresDaEmpresa(session.branding);
   // Itens do menu que o superadministrador liberou para a empresa. Ele mesmo vê tudo;
@@ -445,8 +447,16 @@ function Workspace({ session, reloadSession, refreshSession }: { session: Sessio
   const [quickProjectKind, setQuickProjectKind] = useState<"project" | "work">("project");
   function openCreate(kind: CreateKind, projectKind: "project" | "work" = "project") { setQuickKind(kind); setQuickProjectKind(projectKind); setQuickOpen(true); }
   const completeTask = useCallback(async (task: Task) => { if (!canEdit("tasks")) return; try { await requestJson(`/api/tasks/${task.id}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) }); toast.success("Tarefa concluída"); await loadData(); } catch (cause) { toast.error(cause instanceof Error ? cause.message : "Não foi possível concluir a tarefa."); } }, [canEdit, loadData]);
-  async function logoutMaintenance() { await requestJson("/api/maintenance/session", { method: "DELETE" }).catch(() => undefined); window.location.assign("/manutencao"); }
-  async function logoutAccount() { await requestJson("/api/auth/session", { method: "DELETE" }).catch(() => undefined); window.location.assign("/"); }
+  async function logoutMaintenance() {
+    await requestJson("/api/maintenance/session", { method: "DELETE" }).catch(() => undefined);
+    router.replace("/manutencao");
+  }
+  async function logoutAccount() {
+    await requestJson("/api/auth/session", { method: "DELETE" }).catch(() => undefined);
+    // A página inicial também hospeda a área autenticada. Releia a sessão mesmo na mesma rota.
+    router.replace("/");
+    await reloadSession();
+  }
 
   // A Visão geral não cai inteira porque uma das listas falhou: cada parte diz o que não veio.
   const falhasDaVisaoGeral = Object.values(loadErrors).filter(Boolean);
